@@ -1,5 +1,20 @@
-import { Check, Lock, RotateCcw, Unlock, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Check,
+  Lock,
+  Magnet,
+  RotateCcw,
+  Unlock,
+  X,
+} from 'lucide-react';
 import { PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  computeSheetCutLines,
+  snapCropToCleanCutLines,
+} from '../core/motifGuard';
 import { clampCropRegion, extractTileSource } from '../core/tileExtractor';
 import { TileSource, ViewBox } from '../core/types';
 
@@ -84,6 +99,13 @@ export function TileExtractorModal({
     setSourceUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [open, source.svgMarkup]);
+
+  // Clean gap cut lines for Mode B snapping (Fix 4)
+  const sheetCutLines = useMemo(
+    () => (open && source.kind === 'svg' ? computeSheetCutLines(source) : null),
+    [open, source],
+  );
+  const [snapToGaps, setSnapToGaps] = useState(true);
 
   // Live preview of extracted tile via viewBox cropping (zero rasterisation, source untouched)
   const extractedPreview = useMemo(
@@ -212,6 +234,15 @@ export function TileExtractorModal({
     };
 
     const onPointerUp = () => {
+      if (dragRef.current && snapToGaps && sheetCutLines) {
+        setDraftCrop((prev) =>
+          clampCropRegion(
+            snapCropToCleanCutLines(prev, sheetCutLines),
+            vb,
+            lockSquare,
+          ),
+        );
+      }
       dragRef.current = null;
     };
 
@@ -227,7 +258,7 @@ export function TileExtractorModal({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, vb, lockSquare, onClose]);
+  }, [open, vb, lockSquare, snapToGaps, sheetCutLines, onClose]);
 
   if (!open) return null;
 
@@ -447,6 +478,90 @@ export function TileExtractorModal({
                     onChange={(e) => updateNumericField('height', Number(e.target.value))}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/40 text-xs font-mono tabular-nums text-ink focus:outline-none focus:border-lavender"
                   />
+                </div>
+              </div>
+
+              {/* Snap to clean motif gaps + Nudge controls (Fix 4) */}
+              <div className="space-y-2 pt-2 border-t border-border-soft">
+                {sheetCutLines && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSnapToGaps((v) => !v)}
+                      className={`flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                        snapToGaps
+                          ? 'bg-lavender-soft border-lavender text-lavender-deep'
+                          : 'bg-cream/60 border-border-soft text-ink-muted'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Magnet className="w-3 h-3" />
+                        Snap to gaps
+                      </span>
+                      <span>{snapToGaps ? 'On' : 'Off'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!sheetCutLines) return;
+                        setDraftCrop((prev) =>
+                          clampCropRegion(
+                            snapCropToCleanCutLines(prev, sheetCutLines),
+                            vb,
+                            lockSquare,
+                          ),
+                        );
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream hover:bg-lavender-soft text-[11px] font-medium text-ink transition-colors"
+                    >
+                      Snap now
+                    </button>
+                  </div>
+                )}
+
+                <div>
+                  <span className="block text-[11px] font-medium text-ink-muted mb-1">
+                    Nudge selection
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        { label: 'Left', dx: -1, dy: 0, icon: ArrowLeft },
+                        { label: 'Up', dx: 0, dy: -1, icon: ArrowUp },
+                        { label: 'Down', dx: 0, dy: 1, icon: ArrowDown },
+                        { label: 'Right', dx: 1, dy: 0, icon: ArrowRight },
+                      ] as const
+                    ).map((btn) => {
+                      const Icon = btn.icon;
+                      const step = Math.max(
+                        1,
+                        Math.round(Math.min(vb.width, vb.height) * 0.01),
+                      );
+                      return (
+                        <button
+                          key={btn.label}
+                          type="button"
+                          aria-label={`Nudge ${btn.label.toLowerCase()}`}
+                          onClick={() =>
+                            setDraftCrop((prev) =>
+                              clampCropRegion(
+                                {
+                                  ...prev,
+                                  minX: prev.minX + btn.dx * step,
+                                  minY: prev.minY + btn.dy * step,
+                                },
+                                vb,
+                                lockSquare,
+                              ),
+                            )
+                          }
+                          className="py-1.5 rounded-lg border border-border-soft bg-cream/60 hover:bg-lavender-soft text-ink flex items-center justify-center transition-colors"
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>

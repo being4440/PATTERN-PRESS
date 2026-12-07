@@ -64,6 +64,7 @@ export interface PaperConfig {
 
 export type TileSizePreset = 'tiny' | 'small' | 'medium' | 'large' | 'custom';
 export type RepeatMode = 'grid' | 'half-drop' | 'brick' | 'mirror';
+export type TileOriginMode = 'top-left' | 'center' | 'manual';
 
 export interface TileConfig {
   sizePreset: TileSizePreset;
@@ -77,6 +78,10 @@ export interface TileConfig {
   countMode: 'auto' | 'manual';
   manualCols: number;
   manualRows: number;
+  wholeTilesOnly: boolean;
+  originMode?: TileOriginMode;
+  originOffsetXMm?: number;
+  originOffsetYMm?: number;
 }
 
 export interface CopiesConfig {
@@ -102,6 +107,12 @@ export interface PatternSourceConfig {
   cropRegion: ViewBox | null;
 }
 
+export interface MotifFixConfig {
+  enabled: boolean;
+  clearancePct: number;
+  autoFixOnUpload: boolean;
+}
+
 export type ColourMap = Record<string, string>;
 
 export interface PatternConfig {
@@ -110,6 +121,7 @@ export interface PatternConfig {
   copies: CopiesConfig;
   sectionContent: SectionContentConfig;
   patternSource: PatternSourceConfig;
+  motifFix: MotifFixConfig;
   includeGuidesInExport: boolean;
   colourMap: ColourMap;
 }
@@ -140,6 +152,9 @@ export interface LayoutSection {
   tileWidthMm: number;
   tileHeightMm: number;
   uniformScale: number;
+  wholeTileAdjustedFromMm?: number | null;
+  wholeTileCols?: number;
+  wholeTileRows?: number;
   placements: TilePlacement[];
 }
 

@@ -1,6 +1,7 @@
-import { AlertCircle, AlertTriangle, X } from 'lucide-react';
-import { useDeferredValue, useMemo, useState } from 'react';
+import { AlertCircle, AlertTriangle, Sparkles, X } from 'lucide-react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { SeamlessCheckModal } from './components/SeamlessCheckModal';
 import { SelfTestDrawer } from './components/SelfTestDrawer';
 import { Sidebar } from './components/Sidebar';
 import { TileExtractorModal } from './components/TileExtractorModal';
@@ -13,6 +14,15 @@ import {
   triggerBlobDownload,
 } from './core/exporter';
 import { buildLayout } from './core/layoutEngine';
+import {
+  MotifAnalysisResult,
+  MotifFixResult,
+  analyzeTileMotifs,
+  analyzeTileMotifsSync,
+  fixTileMotifs,
+  fixTileMotifsSync,
+  validateSeamless3x3,
+} from './core/motifGuard';
 import { PreviewCanvas } from './core/preview';
 import { resolveActiveTileSource } from './core/tileExtractor';
 import { ExportFormat } from './core/types';
@@ -21,6 +31,9 @@ import { createDefaultConfig, usePatternStore } from './store/usePatternStore';
 function PatternPressWorkspace() {
   const [selfTestOpen, setSelfTestOpen] = useState(false);
   const [extractorOpen, setExtractorOpen] = useState(false);
+  const [seamlessOpen, setSeamlessOpen] = useState(false);
+  const [pendingExportFormat, setPendingExportFormat] =
+    useState<ExportFormat | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [pngDpi, setPngDpi] = useState<PngDpi>(300);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
@@ -42,6 +55,9 @@ function PatternPressWorkspace() {
   const updateSectionContent = usePatternStore((s) => s.updateSectionContent);
   const updatePatternSource = usePatternStore((s) => s.updatePatternSource);
   const resetPatternSource = usePatternStore((s) => s.resetPatternSource);
+  const updateMotifFix = usePatternStore((s) => s.updateMotifFix);
+  const applyMotifFix = usePatternStore((s) => s.applyMotifFix);
+  const undoMotifFix = usePatternStore((s) => s.undoMotifFix);
   const setColourMap = usePatternStore((s) => s.setColourMap);
   const updateColourEntry = usePatternStore((s) => s.updateColourEntry);
   const resetColourMap = usePatternStore((s) => s.resetColourMap);
@@ -51,10 +67,104 @@ function PatternPressWorkspace() {
   const undo = usePatternStore((s) => s.undo);
   const resetAll = usePatternStore((s) => s.resetAll);
 
-  const activeTileSource = useMemo(
+  const baseTileSource = useMemo(
     () => resolveActiveTileSource(source, config.patternSource),
     [source, config.patternSource],
   );
+
+  // Sync motif analysis & fix for SVG; async canvas analysis & fix for raster
+  const syncFixResult = useMemo(() => {
+    if (!baseTileSource || baseTileSource.kind !== 'svg') return null;
+    return fixTileMotifsSync(baseTileSource, config.motifFix.clearancePct);
+  }, [baseTileSource, config.motifFix.clearancePct]);
+
+  const [rasterFixResult, setRasterFixResult] = useState<MotifFixResult | null>(
+    null,
+  );
+  useEffect(() => {
+    let cancelled = false;
+    if (!baseTileSource || baseTileSource.kind !== 'raster') {
+      setRasterFixResult(null);
+      return;
+    }
+    void fixTileMotifs(baseTileSource, config.motifFix.clearancePct).then(
+      (res) => {
+        if (!cancelled) {
+          setRasterFixResult(res);
+          if (config.motifFix.autoFixOnUpload && res.beforeAnalysis.needsFix) {
+            applyMotifFix();
+          }
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    baseTileSource,
+    config.motifFix.clearancePct,
+    config.motifFix.autoFixOnUpload,
+    applyMotifFix,
+  ]);
+
+  const motifFixResult =
+    baseTileSource?.kind === 'raster' ? rasterFixResult : syncFixResult;
+
+  const activeTileSource = useMemo(() => {
+    if (!baseTileSource) return null;
+    if (config.motifFix.enabled && motifFixResult) {
+      return motifFixResult.fixedSource;
+    }
+    return baseTileSource;
+  }, [baseTileSource, config.motifFix.enabled, motifFixResult]);
+
+  const [rasterActiveAnalysis, setRasterActiveAnalysis] =
+    useState<MotifAnalysisResult | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeTileSource || activeTileSource.kind !== 'raster') {
+      setRasterActiveAnalysis(null);
+      return;
+    }
+    void analyzeTileMotifs(
+      activeTileSource,
+      config.motifFix.clearancePct,
+    ).then((res) => {
+      if (!cancelled) setRasterActiveAnalysis(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTileSource, config.motifFix.clearancePct]);
+
+  const motifBeforeAnalysis = motifFixResult?.beforeAnalysis ?? null;
+  const motifAnalysis: MotifAnalysisResult | null = useMemo(() => {
+    if (!activeTileSource) return null;
+    if (activeTileSource.kind === 'raster') {
+      return config.motifFix.enabled && motifFixResult
+        ? motifFixResult.afterAnalysis
+        : rasterActiveAnalysis;
+    }
+    return config.motifFix.enabled && motifFixResult
+      ? motifFixResult.afterAnalysis
+      : analyzeTileMotifsSync(activeTileSource, config.motifFix.clearancePct);
+  }, [
+    activeTileSource,
+    config.motifFix.enabled,
+    config.motifFix.clearancePct,
+    motifFixResult,
+    rasterActiveAnalysis,
+  ]);
+
+  const seamlessReport = useMemo(() => {
+    if (!activeTileSource) return null;
+    return validateSeamless3x3(
+      activeTileSource,
+      config,
+      config.motifFix.clearancePct,
+      motifAnalysis,
+    );
+  }, [activeTileSource, config, motifAnalysis]);
 
   // Exact synchronous layoutModel for exports & sidebar metrics
   const layoutModel = useMemo(
@@ -80,18 +190,40 @@ function PatternPressWorkspace() {
     );
   }, [config, source, history.length, showRepeatBoundaries, showCuttingGuides]);
 
-  const handleExportSVG = () => {
-    setExportingFormat('svg');
+  const runExportDirect = async (format: ExportFormat) => {
+    setExportingFormat(format);
     setExportFeedback(null);
     try {
-      const res = exportLayoutToSVG(layoutModel, activeTileSource, config);
-      triggerBlobDownload(res.blob, res.filename);
-      if (res.warnings.length > 0) {
-        setExportFeedback({ error: null, warnings: res.warnings });
+      if (format === 'svg') {
+        const res = exportLayoutToSVG(layoutModel, activeTileSource, config);
+        triggerBlobDownload(res.blob, res.filename);
+        if (res.warnings.length > 0) {
+          setExportFeedback({ error: null, warnings: res.warnings });
+        }
+      } else if (format === 'pdf') {
+        const res = await exportLayoutToPDF(layoutModel, activeTileSource, config);
+        triggerBlobDownload(res.blob, res.filename);
+        if (res.warnings.length > 0) {
+          setExportFeedback({ error: null, warnings: res.warnings });
+        }
+      } else {
+        const res = await exportLayoutToPNG(
+          layoutModel,
+          activeTileSource,
+          config,
+          pngDpi,
+        );
+        triggerBlobDownload(res.blob, res.filename);
+        if (res.warnings.length > 0) {
+          setExportFeedback({ error: null, warnings: res.warnings });
+        }
       }
     } catch (err) {
       setExportFeedback({
-        error: err instanceof Error ? err.message : 'SVG export failed.',
+        error:
+          err instanceof Error
+            ? err.message
+            : `${format.toUpperCase()} export failed.`,
         warnings: [],
       });
     } finally {
@@ -99,47 +231,18 @@ function PatternPressWorkspace() {
     }
   };
 
-  const handleExportPDF = async () => {
-    setExportingFormat('pdf');
-    setExportFeedback(null);
-    try {
-      const res = await exportLayoutToPDF(layoutModel, activeTileSource, config);
-      triggerBlobDownload(res.blob, res.filename);
-      if (res.warnings.length > 0) {
-        setExportFeedback({ error: null, warnings: res.warnings });
-      }
-    } catch (err) {
-      setExportFeedback({
-        error: err instanceof Error ? err.message : 'PDF export failed.',
-        warnings: [],
-      });
-    } finally {
-      setExportingFormat(null);
+  const requestExport = (format: ExportFormat) => {
+    if (
+      activeTileSource &&
+      activeTileSource.kind === 'svg' &&
+      config.sectionContent.mode === 'repeat' &&
+      seamlessReport &&
+      !seamlessReport.allPassed
+    ) {
+      setPendingExportFormat(format);
+      return;
     }
-  };
-
-  const handleExportPNG = async () => {
-    setExportingFormat('png');
-    setExportFeedback(null);
-    try {
-      const res = await exportLayoutToPNG(
-        layoutModel,
-        activeTileSource,
-        config,
-        pngDpi,
-      );
-      triggerBlobDownload(res.blob, res.filename);
-      if (res.warnings.length > 0) {
-        setExportFeedback({ error: null, warnings: res.warnings });
-      }
-    } catch (err) {
-      setExportFeedback({
-        error: err instanceof Error ? err.message : 'PNG export failed.',
-        warnings: [],
-      });
-    } finally {
-      setExportingFormat(null);
-    }
+    void runExportDirect(format);
   };
 
   return (
@@ -154,9 +257,9 @@ function PatternPressWorkspace() {
         onChangePngDpi={setPngDpi}
         onUndo={undo}
         onReset={resetAll}
-        onExportSVG={handleExportSVG}
-        onExportPDF={handleExportPDF}
-        onExportPNG={handleExportPNG}
+        onExportSVG={() => requestExport('svg')}
+        onExportPDF={() => requestExport('pdf')}
+        onExportPNG={() => requestExport('png')}
         onOpenSelfTest={() => setSelfTestOpen(true)}
       />
 
@@ -194,7 +297,12 @@ function PatternPressWorkspace() {
         <Sidebar
           collapsed={sidebarCollapsed}
           originalSource={source}
+          baseTileSource={baseTileSource}
           activeTileSource={activeTileSource}
+          motifAnalysis={motifAnalysis}
+          motifBeforeAnalysis={motifBeforeAnalysis}
+          motifFixResult={motifFixResult}
+          seamlessReport={seamlessReport}
           config={config}
           layoutModel={layoutModel}
           showRepeatBoundaries={showRepeatBoundaries}
@@ -207,6 +315,10 @@ function PatternPressWorkspace() {
           onUpdatePatternSource={updatePatternSource}
           onResetPatternSource={resetPatternSource}
           onOpenTileExtractor={() => setExtractorOpen(true)}
+          onUpdateMotifFix={updateMotifFix}
+          onApplyMotifFix={applyMotifFix}
+          onUndoMotifFix={undoMotifFix}
+          onOpenSeamlessCheck={() => setSeamlessOpen(true)}
           onSetColourMap={setColourMap}
           onUpdateColourEntry={updateColourEntry}
           onResetColourMap={resetColourMap}
@@ -241,6 +353,89 @@ function PatternPressWorkspace() {
           onResetToFull={resetPatternSource}
           onClose={() => setExtractorOpen(false)}
         />
+      )}
+
+      {seamlessReport && (
+        <SeamlessCheckModal
+          open={seamlessOpen}
+          tileSource={activeTileSource}
+          config={config}
+          report={seamlessReport}
+          fixEnabled={config.motifFix.enabled}
+          needsFix={Boolean(motifBeforeAnalysis?.needsFix)}
+          onApplyFix={applyMotifFix}
+          onUndoFix={undoMotifFix}
+          onClose={() => setSeamlessOpen(false)}
+        />
+      )}
+
+      {/* Non-blocking export warning when seamless checks fail */}
+      {pendingExportFormat && seamlessReport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/35 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Seamless Check Warning Before Export"
+        >
+          <div className="w-full max-w-md bg-paper rounded-2xl border border-border-soft shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="font-display text-sm font-bold text-ink">
+                    Seamless repeat check noticed edge issues
+                  </h3>
+                  <p className="text-xs text-ink-muted mt-0.5">
+                    You can fix the tile motifs now or export {pendingExportFormat.toUpperCase()} anyway.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingExportFormat(null)}
+                aria-label="Cancel export warning"
+                className="p-1 rounded-lg text-ink-muted hover:text-ink hover:bg-cream"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <ul className="space-y-1.5 text-xs bg-amber-50/70 border border-amber-200 rounded-xl p-3 text-amber-900">
+              {seamlessReport.checks
+                .filter((c) => !c.passed)
+                .map((c) => (
+                  <li key={c.id}>
+                    <span className="font-semibold">{c.label}:</span> {c.detail}
+                  </li>
+                ))}
+            </ul>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const fmt = pendingExportFormat;
+                  setPendingExportFormat(null);
+                  void runExportDirect(fmt);
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium border border-border-soft bg-cream hover:bg-lavender-soft text-ink transition-colors"
+              >
+                Export anyway
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  applyMotifFix();
+                  setPendingExportFormat(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-rose text-white hover:bg-rose-deep transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Fix motifs
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

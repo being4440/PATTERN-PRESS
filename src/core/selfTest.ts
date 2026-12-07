@@ -6,10 +6,49 @@ import {
   buildLayoutSVG,
   resolveSectionGrid,
 } from './layoutEngine';
+import {
+  analyzeTileMotifsSync,
+  fixTileMotifsSync,
+  validateSeamless3x3,
+} from './motifGuard';
 import { parseAndSanitizeSVG, wrapRasterAsTileSource } from './parser';
 import { extractTileSource } from './tileExtractor';
-import { SelfTestCase, SelfTestResult, TileSource } from './types';
+import {
+  PaperOrientation,
+  PaperPresetId,
+  RepeatMode,
+  SelfTestCase,
+  SelfTestResult,
+  TileOriginMode,
+  TilePlacement,
+  TileSource,
+} from './types';
 import { createDefaultConfig } from '../store/usePatternStore';
+
+function pointInPlacement(
+  px: number,
+  py: number,
+  p: Pick<TilePlacement, 'xMm' | 'yMm' | 'widthMm' | 'heightMm' | 'rotationDeg'>,
+): boolean {
+  const cx = p.xMm + p.widthMm / 2;
+  const cy = p.yMm + p.heightMm / 2;
+  const dx = px - cx;
+  const dy = py - cy;
+  const rad = (-p.rotationDeg * Math.PI) / 180;
+  const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+  const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+  return (
+    Math.abs(lx) <= p.widthMm / 2 + 1e-3 &&
+    Math.abs(ly) <= p.heightMm / 2 + 1e-3
+  );
+}
+
+function allPointsCovered(
+  pts: Array<[number, number]>,
+  placements: Array<Pick<TilePlacement, 'xMm' | 'yMm' | 'widthMm' | 'heightMm' | 'rotationDeg'>>,
+): boolean {
+  return pts.every(([x, y]) => placements.some((p) => pointInPlacement(x, y, p)));
+}
 
 function makeTestSquareSource(): TileSource {
   return parseAndSanitizeSVG(
@@ -147,6 +186,7 @@ export const SELF_TESTS: SelfTestCase[] = [
     run: (): SelfTestResult => {
       const src = makeTestSquareSource();
       const cfg = createDefaultConfig(src);
+      cfg.tile.wholeTilesOnly = false;
       const layout = buildLayout(cfg, src);
       const sec = layout.sections[0];
       const truncRows = Math.floor(sec.exactRows * 100) / 100;
@@ -168,6 +208,7 @@ export const SELF_TESTS: SelfTestCase[] = [
     run: (): SelfTestResult => {
       const src = makeTestSquareSource();
       const cfg = createDefaultConfig(src);
+      cfg.tile.wholeTilesOnly = false;
       const portraitLayout = buildLayout(cfg, src);
       cfg.paper.orientation = 'landscape';
       const landscapeLayout = buildLayout(cfg, src);
@@ -195,8 +236,10 @@ export const SELF_TESTS: SelfTestCase[] = [
     run: (): SelfTestResult => {
       const src = makeTestSquareSource();
       const cfg35 = createDefaultConfig(src);
+      cfg35.tile.wholeTilesOnly = false;
       const l35 = buildLayout(cfg35, src);
       const cfg20 = createDefaultConfig(src);
+      cfg20.tile.wholeTilesOnly = false;
       cfg20.tile.widthMm = 20;
       cfg20.tile.heightMm = 20;
       const l20 = buildLayout(cfg20, src);
@@ -221,6 +264,7 @@ export const SELF_TESTS: SelfTestCase[] = [
     run: (): SelfTestResult => {
       const src = makeTestSquareSource();
       const cfg = createDefaultConfig(src);
+      cfg.tile.wholeTilesOnly = false;
       const layout = buildLayout(cfg, src);
       const svg = buildLayoutSVG(layout, src);
       const sec = layout.sections[0];
@@ -576,6 +620,352 @@ export const SELF_TESTS: SelfTestCase[] = [
       };
     },
   },
+  {
+    id: 'p8-motif-clipped-fix',
+    phase: 'Motif Guard',
+    name: 'Edge-clipped motif detected & fixed cleanly without mutating original source',
+    run: (): SelfTestResult => {
+      const clippedSrc = parseAndSanitizeSVG(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="95" cy="50" r="18" fill="#C87992"/></svg>',
+        'clipped.svg',
+        120,
+      );
+      const snapshot = JSON.stringify(clippedSrc);
+      const res = fixTileMotifsSync(clippedSrc, 4);
+      const origUnchanged = JSON.stringify(clippedSrc) === snapshot;
+      const passed =
+        res.beforeAnalysis.status === 'clipped' &&
+        res.beforeAnalysis.needsFix &&
+        res.kind === 'padded-centered' &&
+        res.afterAnalysis.status === 'complete' &&
+        !res.afterAnalysis.needsFix &&
+        origUnchanged;
+      return {
+        id: 'p8-motif-clipped-fix',
+        phase: 'Motif Guard',
+        name: 'Edge-clipped motif detected & fixed cleanly without mutating original source',
+        passed,
+        expected: 'before=clipped -> padded-centered -> after=complete & source untouched',
+        actual: `before=${res.beforeAnalysis.status}, kind=${res.kind}, after=${res.afterAnalysis.status}, needsFix=${res.afterAnalysis.needsFix}, origUnchanged=${origUnchanged}`,
+      };
+    },
+  },
+  {
+    id: 'p8-motif-wrapped-fix',
+    phase: 'Motif Guard',
+    name: 'Wrapped tile motifs detected & re-anchored via 3×3 gap projection',
+    run: (): SelfTestResult => {
+      const wrappedSrc = parseAndSanitizeSVG(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <circle cx="5" cy="50" r="12" fill="#8771BC"/>
+          <circle cx="95" cy="50" r="12" fill="#8771BC"/>
+        </svg>`,
+        'wrapped.svg',
+        180,
+      );
+      const snapshot = JSON.stringify(wrappedSrc);
+      const res = fixTileMotifsSync(wrappedSrc, 4);
+      const origUnchanged = JSON.stringify(wrappedSrc) === snapshot;
+      const passed =
+        res.beforeAnalysis.status === 'wrapped' &&
+        res.kind === 'reanchored' &&
+        res.afterAnalysis.status === 'complete' &&
+        origUnchanged;
+      return {
+        id: 'p8-motif-wrapped-fix',
+        phase: 'Motif Guard',
+        name: 'Wrapped tile motifs detected & re-anchored via 3×3 gap projection',
+        passed,
+        expected: 'before=wrapped -> reanchored -> after=complete & source untouched',
+        actual: `before=${res.beforeAnalysis.status}, kind=${res.kind}, after=${res.afterAnalysis.status}, origUnchanged=${origUnchanged}`,
+      };
+    },
+  },
+  {
+    id: 'p8-whole-tiles-only',
+    phase: 'Motif Guard',
+    name: 'Whole-tiles-only uniformly scales 20 mm tile to fit integer grid on A4',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.tile.wholeTilesOnly = true;
+      cfg.tile.widthMm = 20;
+      cfg.tile.heightMm = 20;
+      const layout = buildLayout(cfg, src);
+      const sec = layout.sections[0];
+      const allInside = sec.placements.every(
+        (p) =>
+          p.xMm >= -0.01 &&
+          p.yMm >= -0.01 &&
+          p.xMm + p.widthMm <= 210.01 &&
+          p.yMm + p.heightMm <= 297.01 &&
+          Math.abs(p.widthMm - p.heightMm) < 1e-4,
+      );
+      const passed =
+        sec.wholeTileAdjustedFromMm === 20 &&
+        (sec.wholeTileCols ?? 0) * (sec.wholeTileRows ?? 0) === sec.placements.length &&
+        allInside;
+      return {
+        id: 'p8-whole-tiles-only',
+        phase: 'Motif Guard',
+        name: 'Whole-tiles-only uniformly scales 20 mm tile to fit integer grid on A4',
+        passed,
+        expected: 'Integer cols×rows inside 210×297 mm, uniform scale',
+        actual: `${sec.wholeTileCols}×${sec.wholeTileRows} (${sec.tileWidthMm}×${sec.tileHeightMm} mm), allInside=${allInside}`,
+      };
+    },
+  },
+  {
+    id: 'p8-seamless-3x3-check',
+    phase: 'Motif Guard',
+    name: 'Seamless 3×3 check passes all 6 rules after motif repair',
+    run: (): SelfTestResult => {
+      const clippedSrc = parseAndSanitizeSVG(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="95" cy="50" r="18" fill="#C87992"/></svg>',
+        'clipped.svg',
+        120,
+      );
+      const cfg = createDefaultConfig(clippedSrc);
+      const fixed = fixTileMotifsSync(clippedSrc, 4).fixedSource;
+      const preAnalysis = analyzeTileMotifsSync(fixed, 4);
+      const reportBefore = validateSeamless3x3(clippedSrc, cfg, 4);
+      const reportAfter = validateSeamless3x3(fixed, cfg, 4, preAnalysis);
+      const passed =
+        !reportBefore.allPassed &&
+        reportAfter.allPassed &&
+        reportAfter.checks.length === 6;
+      return {
+        id: 'p8-seamless-3x3-check',
+        phase: 'Motif Guard',
+        name: 'Seamless 3×3 check passes all 6 rules after motif repair',
+        passed,
+        expected: 'Before fails; after passes 6/6 checks',
+        actual: `beforePassed=${reportBefore.allPassed}, afterPassed=${reportAfter.allPassed} (${reportAfter.checks.filter((c) => c.passed).length}/6)`,
+      };
+    },
+  },
+  {
+    id: 'cov-1-a4-full-bounds',
+    phase: 'Coverage',
+    name: 'A4 portrait, 35 mm tile, 1 copy covers full 0..210 × 0..297 mm',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.copies.count = 1;
+      cfg.sectionContent.mode = 'repeat';
+      cfg.tile.widthMm = 35;
+      cfg.tile.heightMm = 35;
+      const layout = buildLayout(cfg, src);
+      const placements = layout.sections[0].placements;
+      const minX = Math.min(...placements.map((p) => p.xMm));
+      const maxX = Math.max(...placements.map((p) => p.xMm + p.widthMm));
+      const minY = Math.min(...placements.map((p) => p.yMm));
+      const maxY = Math.max(...placements.map((p) => p.yMm + p.heightMm));
+      const passed = minX <= 0 && maxX >= 210 && minY <= 0 && maxY >= 297;
+      return {
+        id: 'cov-1-a4-full-bounds',
+        phase: 'Coverage',
+        name: 'A4 portrait, 35 mm tile, 1 copy covers full 0..210 × 0..297 mm',
+        passed,
+        expected: 'minX<=0, maxX>=210, minY<=0, maxY>=297',
+        actual: `X=[${minX}, ${maxX}], Y=[${minY}, ${maxY}] (${placements.length} tiles)`,
+      };
+    },
+  },
+  {
+    id: 'cov-2-origins-and-rotation',
+    phase: 'Coverage',
+    name: 'Centre, top-left, manual (12, 7) + rotation 30° cover all 4 A4 corners',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const corners: Array<[number, number]> = [
+        [0, 0],
+        [210, 0],
+        [0, 297],
+        [210, 297],
+      ];
+      const cases: Array<{
+        label: string;
+        originMode: TileOriginMode;
+        ox: number;
+        oy: number;
+        rot: number;
+      }> = [
+        { label: 'top-left 0°', originMode: 'top-left', ox: 0, oy: 0, rot: 0 },
+        { label: 'center 0°', originMode: 'center', ox: 0, oy: 0, rot: 0 },
+        { label: 'manual(12,7) 0°', originMode: 'manual', ox: 12, oy: 7, rot: 0 },
+        { label: 'top-left 30°', originMode: 'top-left', ox: 0, oy: 0, rot: 30 },
+        { label: 'center 30°', originMode: 'center', ox: 0, oy: 0, rot: 30 },
+        { label: 'manual(12,7) 30°', originMode: 'manual', ox: 12, oy: 7, rot: 30 },
+      ];
+      const failed: string[] = [];
+      for (const c of cases) {
+        const cfg = createDefaultConfig(src);
+        cfg.tile.originMode = c.originMode;
+        cfg.tile.originOffsetXMm = c.ox;
+        cfg.tile.originOffsetYMm = c.oy;
+        cfg.tile.rotationDeg = c.rot;
+        const layout = buildLayout(cfg, src);
+        if (!allPointsCovered(corners, layout.sections[0].placements)) {
+          failed.push(c.label);
+        }
+      }
+      const passed = failed.length === 0;
+      return {
+        id: 'cov-2-origins-and-rotation',
+        phase: 'Coverage',
+        name: 'Centre, top-left, manual (12, 7) + rotation 30° cover all 4 A4 corners',
+        passed,
+        expected: 'All 6 origin/rotation cases cover (0,0), (210,0), (0,297), (210,297)',
+        actual: passed ? 'All 6 cases covered all 4 corners' : `Failed: ${failed.join(', ')}`,
+      };
+    },
+  },
+  {
+    id: 'cov-3-all-papers-and-modes',
+    phase: 'Coverage',
+    name: 'All paper sizes (A4, A5, Letter × portrait/landscape) & repeat modes cover 4 corners',
+    run: (): SelfTestResult => {
+      const src = makeTestWideSource();
+      const presets: PaperPresetId[] = ['a4', 'a5', 'letter'];
+      const orientations: PaperOrientation[] = ['portrait', 'landscape'];
+      const modes: RepeatMode[] = ['grid', 'half-drop', 'brick', 'mirror'];
+      const failed: string[] = [];
+      let checked = 0;
+
+      for (const preset of presets) {
+        for (const orientation of orientations) {
+          for (const mode of modes) {
+            for (const rot of [0, 30]) {
+              checked += 1;
+              const cfg = createDefaultConfig(src);
+              cfg.paper.preset = preset;
+              cfg.paper.orientation = orientation;
+              cfg.tile.repeatMode = mode;
+              cfg.tile.rotationDeg = rot;
+              const layout = buildLayout(cfg, src);
+              const w = layout.pageWidthMm;
+              const h = layout.pageHeightMm;
+              const corners: Array<[number, number]> = [
+                [0, 0],
+                [w, 0],
+                [0, h],
+                [w, h],
+              ];
+              if (!allPointsCovered(corners, layout.sections[0].placements)) {
+                failed.push(`${preset}-${orientation}-${mode}-${rot}deg`);
+              }
+            }
+          }
+        }
+      }
+      const passed = failed.length === 0;
+      return {
+        id: 'cov-3-all-papers-and-modes',
+        phase: 'Coverage',
+        name: 'All paper sizes (A4, A5, Letter × portrait/landscape) & repeat modes cover 4 corners',
+        passed,
+        expected: `${checked} matrix cases all cover 4 corners`,
+        actual: passed ? `All ${checked} combinations covered 4 corners` : `Failed: ${failed.slice(0, 4).join(', ')}`,
+      };
+    },
+  },
+  {
+    id: 'cov-4-rendered-svg-25-points',
+    phase: 'Coverage',
+    name: 'Rendered SVG check: 25 points (5×5 grid) all lie inside placed SVG <use> tiles',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.tile.originMode = 'center';
+      cfg.tile.rotationDeg = 30;
+      const layout = buildLayout(cfg, src);
+      const svg = buildLayoutSVG(layout, src);
+
+      const useRegex =
+        /<use href="#pp-tile-source" transform="translate\(([-\d.]+), ([-\d.]+)\) rotate\(([-\d.]+)\) scale\(([-\d.]+), ([-\d.]+)\)/g;
+      const parsedRects: Array<{
+        xMm: number;
+        yMm: number;
+        widthMm: number;
+        heightMm: number;
+        rotationDeg: number;
+      }> = [];
+      let match: RegExpExecArray | null;
+      while ((match = useRegex.exec(svg)) !== null) {
+        const px = Number(match[1]);
+        const py = Number(match[2]);
+        const rot = Number(match[3]);
+        const sx = Math.abs(Number(match[4]));
+        const sy = Math.abs(Number(match[5]));
+        const wMm = src.viewBox.width * sx;
+        const hMm = src.viewBox.height * sy;
+        parsedRects.push({
+          xMm: px - wMm / 2,
+          yMm: py - hMm / 2,
+          widthMm: wMm,
+          heightMm: hMm,
+          rotationDeg: rot,
+        });
+      }
+
+      const samplePts: Array<[number, number]> = [];
+      for (let iy = 0; iy < 5; iy += 1) {
+        for (let ix = 0; ix < 5; ix += 1) {
+          samplePts.push([(ix / 4) * 210, (iy / 4) * 297]);
+        }
+      }
+      const coveredCount = samplePts.filter(([x, y]) =>
+        parsedRects.some((r) => pointInPlacement(x, y, r)),
+      ).length;
+      const passed = parsedRects.length > 0 && coveredCount === 25;
+      return {
+        id: 'cov-4-rendered-svg-25-points',
+        phase: 'Coverage',
+        name: 'Rendered SVG check: 25 points (5×5 grid) all lie inside placed SVG <use> tiles',
+        passed,
+        expected: '25/25 sample points covered by parsed SVG <use> tiles',
+        actual: `${coveredCount}/25 points covered (${parsedRects.length} SVG <use> placements)`,
+      };
+    },
+  },
+  {
+    id: 'cov-5-preview-export-identical',
+    phase: 'Coverage',
+    name: 'Preview SVG and export SVG have identical placements',
+    run: async (): Promise<SelfTestResult> => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.tile.originMode = 'manual';
+      cfg.tile.originOffsetXMm = 12;
+      cfg.tile.originOffsetYMm = 7;
+      cfg.tile.rotationDeg = 30;
+      const layout = buildLayout(cfg, src);
+
+      const previewSvg = buildLayoutSVG(layout, src, cfg.colourMap, {
+        includeGuides: cfg.includeGuidesInExport,
+        showRepeatBoundaries: false,
+      });
+      const exportedRes = exportLayoutToSVG(layout, src, cfg);
+      const exportSvg = await exportedRes.blob.text();
+
+      const extractUses = (s: string) =>
+        (s.match(/<use href="#pp-tile-source"[^>]*\/>/g) ?? []).join('\n');
+      const pUses = extractUses(previewSvg);
+      const eUses = extractUses(exportSvg);
+      const passed = previewSvg === exportSvg && pUses.length > 0 && pUses === eUses;
+      return {
+        id: 'cov-5-preview-export-identical',
+        phase: 'Coverage',
+        name: 'Preview SVG and export SVG have identical placements',
+        passed,
+        expected: 'Exact SVG and <use> placement parity',
+        actual: passed
+          ? `Identical (${(pUses.match(/<use /g) ?? []).length} placements)`
+          : `Mismatch (preview len=${previewSvg.length}, export len=${exportSvg.length})`,
+      };
+    },
+  },
 ];
 
 export const ACCEPTANCE_TESTS: SelfTestCase[] = [
@@ -698,23 +1088,34 @@ export const ACCEPTANCE_TESTS: SelfTestCase[] = [
   {
     id: 'acc-20k-cap',
     phase: 'Hardening',
-    name: 'Hardening — 1 mm tile caps total placements cleanly at 20,000',
+    name: 'Hardening — 1 mm tile hits 20,000 cap, warns & scales tile uniformly without dropping edges',
     run: (): SelfTestResult => {
       const src = makeTestSquareSource();
       const cfg = createDefaultConfig(src);
+      cfg.tile.wholeTilesOnly = false;
       cfg.tile.widthMm = 1;
       cfg.tile.heightMm = 1;
       const layout = buildLayout(cfg, src);
+      const sec = layout.sections[0];
       const total = layout.sections.reduce((acc, s) => acc + s.placements.length, 0);
+      const minX = Math.min(...sec.placements.map((p) => p.xMm));
+      const maxX = Math.max(...sec.placements.map((p) => p.xMm + p.widthMm));
+      const minY = Math.min(...sec.placements.map((p) => p.yMm));
+      const maxY = Math.max(...sec.placements.map((p) => p.yMm + p.heightMm));
+      const fullCoverage = minX <= 0 && maxX >= 210 && minY <= 0 && maxY >= 297;
       const passed =
-        total === MAX_TOTAL_PLACEMENTS && layout.placementLimitWarning !== null;
+        total <= MAX_TOTAL_PLACEMENTS &&
+        total > 0 &&
+        sec.tileWidthMm > 1 &&
+        fullCoverage &&
+        layout.placementLimitWarning !== null;
       return {
         id: 'acc-20k-cap',
         phase: 'Hardening',
-        name: 'Hardening — 1 mm tile caps total placements at 20,000 with warning',
+        name: 'Hardening — 1 mm tile hits 20,000 cap, warns & scales tile uniformly without dropping edges',
         passed,
-        expected: '20000 placements with placementLimitWarning',
-        actual: `${total} placements, warning="${layout.placementLimitWarning ?? 'none'}"`,
+        expected: '<= 20000 placements, tile > 1 mm, full coverage & warning',
+        actual: `${total} placements (tile ${sec.tileWidthMm} mm), coverage=${fullCoverage}, warning="${layout.placementLimitWarning ?? 'none'}"`,
       };
     },
   },

@@ -1,11 +1,15 @@
 import {
   AlertCircle,
   AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
   Crop,
+  Grid,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Trash2,
   UploadCloud,
 } from 'lucide-react';
@@ -17,7 +21,18 @@ import {
   normalizeColourToHex,
 } from '../core/colourEditor';
 import { getLowDpiWarning } from '../core/exporter';
-import { resolveSectionGrid } from '../core/layoutEngine';
+import {
+  buildLayout,
+  buildLayoutSVG,
+  resolveSectionGrid,
+  validateCustomCopiesInput,
+} from '../core/layoutEngine';
+import {
+  MotifAnalysisResult,
+  MotifFixResult,
+  SeamlessValidationReport,
+  buildSeamless3x3Config,
+} from '../core/motifGuard';
 import { PAPER_PRESETS, formatMm, getPaperPreset } from '../core/paper';
 import {
   computeUniformTileDimensions,
@@ -37,7 +52,12 @@ import { CollapsibleSection } from './CollapsibleSection';
 interface SidebarProps {
   collapsed: boolean;
   originalSource: TileSource | null;
+  baseTileSource: TileSource | null;
   activeTileSource: TileSource | null;
+  motifAnalysis: MotifAnalysisResult | null;
+  motifBeforeAnalysis: MotifAnalysisResult | null;
+  motifFixResult: MotifFixResult | null;
+  seamlessReport: SeamlessValidationReport | null;
   config: PatternConfig;
   layoutModel: LayoutModel;
   showRepeatBoundaries: boolean;
@@ -50,6 +70,10 @@ interface SidebarProps {
   onUpdatePatternSource: (patch: Partial<PatternConfig['patternSource']>) => void;
   onResetPatternSource: () => void;
   onOpenTileExtractor: () => void;
+  onUpdateMotifFix: (patch: Partial<PatternConfig['motifFix']>) => void;
+  onApplyMotifFix: () => void;
+  onUndoMotifFix: () => void;
+  onOpenSeamlessCheck: () => void;
   onSetColourMap: (colourMap: Record<string, string>) => void;
   onUpdateColourEntry: (originalHex: string, nextHex: string) => void;
   onResetColourMap: () => void;
@@ -153,7 +177,12 @@ function MiniPaperThumbnail({
 export function Sidebar({
   collapsed,
   originalSource,
+  baseTileSource,
   activeTileSource,
+  motifAnalysis,
+  motifBeforeAnalysis,
+  motifFixResult,
+  seamlessReport,
   config,
   layoutModel,
   showRepeatBoundaries,
@@ -166,6 +195,10 @@ export function Sidebar({
   onUpdatePatternSource,
   onResetPatternSource,
   onOpenTileExtractor,
+  onUpdateMotifFix,
+  onApplyMotifFix,
+  onUndoMotifFix,
+  onOpenSeamlessCheck,
   onSetColourMap,
   onUpdateColourEntry,
   onResetColourMap,
@@ -174,10 +207,14 @@ export function Sidebar({
   onSetShowCuttingGuides,
 }: SidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const customCopiesInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [customCopiesSelected, setCustomCopiesSelected] = useState(false);
+  const [lastCustomCopies, setLastCustomCopies] = useState<number>(5);
+  const [customCopiesText, setCustomCopiesText] = useState<string>('5');
+  const [customCopiesError, setCustomCopiesError] = useState<string | null>(null);
   const [hexDrafts, setHexDrafts] = useState<Record<string, string>>({});
 
   // Sync hex drafts whenever colourMap resets or changes externally
@@ -222,6 +259,62 @@ export function Sidebar({
     config.patternSource.mode,
     config.patternSource.cropRegion,
   ]);
+
+  // Before/After tile + 3×3 mosaic mini thumbnails when fixable or fix active
+  const showBeforeAfter = Boolean(
+    baseTileSource &&
+      motifFixResult &&
+      motifFixResult.kind !== 'unchanged' &&
+      (config.motifFix.enabled || motifBeforeAnalysis?.needsFix),
+  );
+
+  const [beforeAfterUrls, setBeforeAfterUrls] = useState<{
+    beforeTile: string;
+    afterTile: string;
+    beforeMosaic: string;
+    afterMosaic: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!showBeforeAfter || !baseTileSource || !motifFixResult) {
+      setBeforeAfterUrls(null);
+      return;
+    }
+    const makeUrl = (svg: string) =>
+      URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+
+    const cfgBefore = buildSeamless3x3Config(config, baseTileSource);
+    const svgBeforeMosaic = buildLayoutSVG(
+      buildLayout(cfgBefore, baseTileSource),
+      baseTileSource,
+      config.colourMap,
+      { includeGuides: false },
+    );
+
+    const afterSrc = motifFixResult.fixedSource;
+    const cfgAfter = buildSeamless3x3Config(config, afterSrc);
+    const svgAfterMosaic = buildLayoutSVG(
+      buildLayout(cfgAfter, afterSrc),
+      afterSrc,
+      config.colourMap,
+      { includeGuides: false },
+    );
+
+    const urls = {
+      beforeTile: makeUrl(baseTileSource.svgMarkup),
+      afterTile: makeUrl(afterSrc.svgMarkup),
+      beforeMosaic: makeUrl(svgBeforeMosaic),
+      afterMosaic: makeUrl(svgAfterMosaic),
+    };
+    setBeforeAfterUrls(urls);
+
+    return () => {
+      URL.revokeObjectURL(urls.beforeTile);
+      URL.revokeObjectURL(urls.afterTile);
+      URL.revokeObjectURL(urls.beforeMosaic);
+      URL.revokeObjectURL(urls.afterMosaic);
+    };
+  }, [showBeforeAfter, baseTileSource, motifFixResult, config]);
 
   const extractedColours = useMemo(() => {
     if (!originalSource || originalSource.kind !== 'svg') return [];
@@ -526,6 +619,174 @@ export function Sidebar({
               )}
             </div>
           )}
+
+          {/* Seamless Motif Guard Controls (Part D) */}
+          {baseTileSource && (
+            <div className="pt-2.5 mt-1 border-t border-border-soft space-y-2.5">
+              {/* Status Badge */}
+              {motifAnalysis && (
+                <div
+                  className={`rounded-xl border px-2.5 py-2 flex items-center justify-between gap-2 text-xs ${
+                    motifAnalysis.status === 'complete' && !motifAnalysis.needsFix
+                      ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                      : motifAnalysis.status === 'complete'
+                        ? 'bg-cream border-border-soft text-ink'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    {motifAnalysis.status === 'complete' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    )}
+                    <span>{motifAnalysis.statusLabel}</span>
+                  </span>
+                  {seamlessReport && (
+                    <span className="text-[11px] font-mono text-ink-muted">
+                      {seamlessReport.checks.filter((c) => c.passed).length}/
+                      {seamlessReport.checks.length}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Primary Fix Motifs + Undo + Check Seamless Actions */}
+              <div className="flex items-center gap-1.5">
+                {!config.motifFix.enabled ? (
+                  <button
+                    type="button"
+                    disabled={!motifBeforeAnalysis?.needsFix}
+                    onClick={onApplyMotifFix}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose text-white hover:bg-rose-deep disabled:opacity-45 disabled:hover:bg-rose transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Fix motifs
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onUndoMotifFix}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-cream hover:bg-rose-soft text-ink hover:text-rose-deep transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Undo fix
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onOpenSeamlessCheck}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep transition-colors whitespace-nowrap"
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  Check seamless
+                </button>
+              </div>
+
+              {/* Auto-fix on upload toggle */}
+              <label className="flex items-center justify-between gap-3 text-xs text-ink cursor-pointer">
+                <span>Auto-fix on upload</span>
+                <input
+                  type="checkbox"
+                  checked={config.motifFix.autoFixOnUpload}
+                  onChange={(e) =>
+                    onUpdateMotifFix({ autoFixOnUpload: e.target.checked })
+                  }
+                  className="rounded border-border-soft accent-lavender"
+                />
+              </label>
+
+              {/* Before / After Tile + 3×3 Mosaic Thumbnails */}
+              {beforeAfterUrls && motifFixResult && (
+                <div className="rounded-xl border border-border-soft bg-cream/55 p-2.5 space-y-2">
+                  <div className="text-[11px] font-medium text-ink-muted">
+                    {config.motifFix.enabled
+                      ? 'Before → After repair'
+                      : 'Before → Fix preview'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-medium text-ink-muted">
+                        Before (tile · 3×3)
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <div className="h-11 rounded-md border border-border-soft pp-checkerboard flex items-center justify-center p-1 overflow-hidden">
+                          <img
+                            src={beforeAfterUrls.beforeTile}
+                            alt="Tile before motif fix"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+                        <div className="h-11 rounded-md border border-border-soft pp-checkerboard flex items-center justify-center p-0.5 overflow-hidden">
+                          <img
+                            src={beforeAfterUrls.beforeMosaic}
+                            alt="3x3 mosaic before motif fix"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-medium text-lavender-deep">
+                        After (tile · 3×3)
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <div className="h-11 rounded-md border border-lavender/50 pp-checkerboard flex items-center justify-center p-1 overflow-hidden">
+                          <img
+                            src={beforeAfterUrls.afterTile}
+                            alt="Tile after motif fix"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+                        <div className="h-11 rounded-md border border-lavender/50 pp-checkerboard flex items-center justify-center p-0.5 overflow-hidden">
+                          <img
+                            src={beforeAfterUrls.afterMosaic}
+                            alt="3x3 mosaic after motif fix"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Collapsed Advanced Motif Options (Clearance Slider 0–10%) */}
+              <details className="group rounded-xl border border-border-soft bg-cream/40 px-2.5 py-2">
+                <summary className="flex items-center justify-between text-[11px] font-medium text-ink-muted cursor-pointer list-none select-none">
+                  <span>Advanced motif options</span>
+                  <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" />
+                </summary>
+                <div className="pt-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <label
+                      htmlFor="motif-clearance-slider"
+                      className="text-ink-muted font-medium"
+                    >
+                      Edge clearance
+                    </label>
+                    <span className="font-mono tabular-nums text-ink">
+                      {config.motifFix.clearancePct}%
+                    </span>
+                  </div>
+                  <input
+                    id="motif-clearance-slider"
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    value={config.motifFix.clearancePct}
+                    onChange={(e) =>
+                      onUpdateMotifFix({ clearancePct: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </details>
+            </div>
+          )}
         </CollapsibleSection>
 
         {/* 3. Repeat */}
@@ -675,6 +936,28 @@ export function Sidebar({
                     className="w-full px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/40 text-xs font-mono tabular-nums text-ink focus:outline-none focus:border-lavender"
                   />
                 </div>
+              </div>
+
+              {/* Fix 5: Whole tiles only toggle + adjustment note */}
+              <div className="space-y-1.5">
+                <label className="flex items-center justify-between gap-3 text-xs text-ink cursor-pointer">
+                  <span>Whole tiles only</span>
+                  <input
+                    type="checkbox"
+                    checked={config.tile.wholeTilesOnly}
+                    onChange={(e) =>
+                      onUpdateTile({ wholeTilesOnly: e.target.checked })
+                    }
+                    className="rounded border-border-soft accent-lavender"
+                  />
+                </label>
+                {firstSec?.wholeTileAdjustedFromMm && (
+                  <p className="text-[11px] font-mono tabular-nums text-lavender-deep bg-lavender-soft/60 border border-lavender/30 rounded-lg px-2.5 py-1">
+                    Tile adjusted from {formatMm(firstSec.wholeTileAdjustedFromMm)} →{' '}
+                    {formatMm(firstSec.tileWidthMm)} mm ({firstSec.wholeTileCols} ×{' '}
+                    {firstSec.wholeTileRows} whole tiles)
+                  </p>
+                )}
               </div>
 
               {/* Repeat Pattern Mode */}
@@ -1175,7 +1458,13 @@ export function Sidebar({
               type="button"
               onClick={() => {
                 setCustomCopiesSelected(true);
-                onUpdateCopies({ gridMode: 'auto' });
+                setCustomCopiesText(String(lastCustomCopies));
+                setCustomCopiesError(null);
+                onUpdateCopies({ count: lastCustomCopies, gridMode: 'auto' });
+                requestAnimationFrame(() => {
+                  customCopiesInputRef.current?.focus();
+                  customCopiesInputRef.current?.select();
+                });
               }}
               className={`p-2 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
                 isCustomCopies
@@ -1197,29 +1486,97 @@ export function Sidebar({
           </div>
 
           {isCustomCopies && (
-            <div>
+            <div className="space-y-1.5">
               <label
                 htmlFor="custom-copies-input"
-                className="block text-[11px] font-medium text-ink-muted mb-1"
+                className="block text-[11px] font-medium text-ink-muted"
               >
-                Custom copies (positive whole number)
+                Enter number of copies
               </label>
-              <input
-                id="custom-copies-input"
-                type="number"
-                min={1}
-                max={64}
-                step={1}
-                value={config.copies.count}
-                onChange={(e) => {
-                  const n = Math.max(
-                    1,
-                    Math.min(64, Math.floor(Number(e.target.value) || 1)),
-                  );
-                  onUpdateCopies({ count: n });
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/40 text-xs font-mono tabular-nums text-ink focus:outline-none focus:border-lavender"
-              />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Decrease custom copies"
+                  onClick={() => {
+                    const base = validateCustomCopiesInput(customCopiesText).value ?? lastCustomCopies;
+                    const next = Math.max(1, base - 1);
+                    setCustomCopiesText(String(next));
+                    setLastCustomCopies(next);
+                    setCustomCopiesError(null);
+                    onUpdateCopies({ count: next });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/60 hover:bg-cream text-ink transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  ref={customCopiesInputRef}
+                  id="custom-copies-input"
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Enter number of copies"
+                  value={customCopiesText}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setCustomCopiesText(raw);
+                    const res = validateCustomCopiesInput(raw);
+                    if (res.valid && res.value !== null) {
+                      setCustomCopiesError(null);
+                      setLastCustomCopies(res.value);
+                      onUpdateCopies({ count: res.value });
+                    } else {
+                      setCustomCopiesError(res.error);
+                    }
+                  }}
+                  onBlur={() => {
+                    const res = validateCustomCopiesInput(customCopiesText);
+                    if (res.valid && res.value !== null) {
+                      setCustomCopiesError(null);
+                      setLastCustomCopies(res.value);
+                      onUpdateCopies({ count: res.value });
+                    } else {
+                      setCustomCopiesError(res.error);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const res = validateCustomCopiesInput(customCopiesText);
+                      if (res.valid && res.value !== null) {
+                        setCustomCopiesError(null);
+                        setLastCustomCopies(res.value);
+                        onUpdateCopies({ count: res.value });
+                      } else {
+                        setCustomCopiesError(res.error);
+                      }
+                    }
+                  }}
+                  className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border bg-cream/40 text-xs font-mono tabular-nums text-ink text-center focus:outline-none ${
+                    customCopiesError
+                      ? 'border-rose-400 focus:border-rose-deep'
+                      : 'border-border-soft focus:border-lavender'
+                  }`}
+                />
+                <button
+                  type="button"
+                  aria-label="Increase custom copies"
+                  onClick={() => {
+                    const base = validateCustomCopiesInput(customCopiesText).value ?? lastCustomCopies;
+                    const next = Math.min(100, base + 1);
+                    setCustomCopiesText(String(next));
+                    setLastCustomCopies(next);
+                    setCustomCopiesError(null);
+                    onUpdateCopies({ count: next });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/60 hover:bg-cream text-ink transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {customCopiesError && (
+                <p role="alert" className="text-[11px] text-rose-deep">
+                  {customCopiesError}
+                </p>
+              )}
             </div>
           )}
 
@@ -1304,14 +1661,14 @@ export function Sidebar({
                     <input
                       type="number"
                       min={1}
-                      max={64}
+                      max={100}
                       aria-label="Manual grid columns"
                       value={config.copies.manualCols}
                       onChange={(e) =>
                         onUpdateCopies({
                           manualCols: Math.max(
                             1,
-                            Math.floor(Number(e.target.value) || 1),
+                            Math.min(100, Math.floor(Number(e.target.value) || 1)),
                           ),
                         })
                       }
@@ -1322,7 +1679,7 @@ export function Sidebar({
                       aria-label="Increase columns"
                       onClick={() =>
                         onUpdateCopies({
-                          manualCols: Math.min(64, config.copies.manualCols + 1),
+                          manualCols: Math.min(100, config.copies.manualCols + 1),
                         })
                       }
                       className="px-2 py-1.5 hover:bg-cream text-ink"
@@ -1352,14 +1709,14 @@ export function Sidebar({
                     <input
                       type="number"
                       min={1}
-                      max={64}
+                      max={100}
                       aria-label="Manual grid rows"
                       value={config.copies.manualRows}
                       onChange={(e) =>
                         onUpdateCopies({
                           manualRows: Math.max(
                             1,
-                            Math.floor(Number(e.target.value) || 1),
+                            Math.min(100, Math.floor(Number(e.target.value) || 1)),
                           ),
                         })
                       }
@@ -1370,7 +1727,7 @@ export function Sidebar({
                       aria-label="Increase rows"
                       onClick={() =>
                         onUpdateCopies({
-                          manualRows: Math.min(64, config.copies.manualRows + 1),
+                          manualRows: Math.min(100, config.copies.manualRows + 1),
                         })
                       }
                       className="px-2 py-1.5 hover:bg-cream text-ink"

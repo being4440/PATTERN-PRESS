@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { analyzeTileMotifsSync } from '../core/motifGuard';
 import {
   computeUniformTileDimensions,
   resolveActiveTileSource,
@@ -6,6 +7,7 @@ import {
 import {
   AppState,
   CopiesConfig,
+  MotifFixConfig,
   PaperConfig,
   PatternConfig,
   PatternSourceConfig,
@@ -38,6 +40,10 @@ export function createDefaultConfig(source: TileSource | null = null): PatternCo
       countMode: 'auto',
       manualCols: 4,
       manualRows: 6,
+      wholeTilesOnly: false,
+      originMode: 'top-left',
+      originOffsetXMm: 0,
+      originOffsetYMm: 0,
     },
     copies: {
       count: 1,
@@ -53,6 +59,11 @@ export function createDefaultConfig(source: TileSource | null = null): PatternCo
     patternSource: {
       mode: 'single',
       cropRegion: null,
+    },
+    motifFix: {
+      enabled: false,
+      clearancePct: 4,
+      autoFixOnUpload: false,
     },
     includeGuidesInExport: false,
     colourMap: {},
@@ -71,6 +82,7 @@ function cloneConfig(cfg: PatternConfig): PatternConfig {
         ? { ...cfg.patternSource.cropRegion }
         : null,
     },
+    motifFix: { ...cfg.motifFix },
     includeGuidesInExport: cfg.includeGuidesInExport,
     colourMap: { ...cfg.colourMap },
   };
@@ -92,6 +104,9 @@ interface PatternStoreActions {
     recordHistory?: boolean,
   ) => void;
   resetPatternSource: () => void;
+  updateMotifFix: (patch: Partial<MotifFixConfig>, recordHistory?: boolean) => void;
+  applyMotifFix: () => void;
+  undoMotifFix: () => void;
   setColourMap: (colourMap: Record<string, string>) => void;
   updateColourEntry: (originalHex: string, nextHex: string, recordHistory?: boolean) => void;
   resetColourMap: () => void;
@@ -117,6 +132,11 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
       current.tile.widthMm,
       source,
     );
+    const shouldAutoFix =
+      Boolean(source) &&
+      current.motifFix.autoFixOnUpload &&
+      source!.kind === 'svg' &&
+      analyzeTileMotifsSync(source!, current.motifFix.clearancePct).needsFix;
     set({
       source,
       config: {
@@ -129,6 +149,10 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
         patternSource: {
           mode: 'single',
           cropRegion: null,
+        },
+        motifFix: {
+          ...current.motifFix,
+          enabled: shouldAutoFix,
         },
         colourMap: {},
       },
@@ -247,6 +271,46 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
         widthMm,
         heightMm,
       },
+    };
+    set({
+      config: nextConfig,
+      history: [...history.slice(-(MAX_HISTORY - 1)), cloneConfig(config)],
+    });
+  },
+
+  updateMotifFix: (patch, recordHistory = true) => {
+    const { config, history } = get();
+    const nextConfig: PatternConfig = {
+      ...cloneConfig(config),
+      motifFix: { ...config.motifFix, ...patch },
+    };
+    set({
+      config: nextConfig,
+      history: recordHistory
+        ? [...history.slice(-(MAX_HISTORY - 1)), cloneConfig(config)]
+        : history,
+    });
+  },
+
+  applyMotifFix: () => {
+    const { config, history } = get();
+    if (config.motifFix.enabled) return;
+    const nextConfig: PatternConfig = {
+      ...cloneConfig(config),
+      motifFix: { ...config.motifFix, enabled: true },
+    };
+    set({
+      config: nextConfig,
+      history: [...history.slice(-(MAX_HISTORY - 1)), cloneConfig(config)],
+    });
+  },
+
+  undoMotifFix: () => {
+    const { config, history } = get();
+    if (!config.motifFix.enabled) return;
+    const nextConfig: PatternConfig = {
+      ...cloneConfig(config),
+      motifFix: { ...config.motifFix, enabled: false },
     };
     set({
       config: nextConfig,
