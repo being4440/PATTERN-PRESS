@@ -1,0 +1,748 @@
+import { applyColourMapToSvgInnerContent } from './colourEditor';
+import { exportLayoutToPDF, exportLayoutToSVG } from './exporter';
+import {
+  MAX_TOTAL_PLACEMENTS,
+  buildLayout,
+  buildLayoutSVG,
+  resolveSectionGrid,
+} from './layoutEngine';
+import { parseAndSanitizeSVG, wrapRasterAsTileSource } from './parser';
+import { extractTileSource } from './tileExtractor';
+import { SelfTestCase, SelfTestResult, TileSource } from './types';
+import { createDefaultConfig } from '../store/usePatternStore';
+
+function makeTestSquareSource(): TileSource {
+  return parseAndSanitizeSVG(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#8771BC"/></svg>',
+    'test-square.svg',
+    120,
+  );
+}
+
+function makeTestWideSource(): TileSource {
+  return parseAndSanitizeSVG(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect x="0" y="0" width="200" height="100" fill="#C87992"/></svg>',
+    'test-wide.svg',
+    120,
+  );
+}
+
+function makeTestMultiColourSource(): TileSource {
+  return parseAndSanitizeSVG(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <style>.petal { fill: #D85F78; } .leaf { fill: #587B64; }</style>
+      <circle cx="50" cy="50" r="20" fill="#D85F78" stroke="#262027" />
+      <rect x="5" y="5" width="20" height="20" fill="none" stroke="#D85F78" />
+      <path d="M10 80 L90 80" style="stroke: #d85f78; fill: none; opacity: 0.7;" />
+      <circle class="petal" cx="75" cy="25" r="10" />
+      <circle class="leaf" cx="25" cy="75" r="10" />
+    </svg>`,
+    'test-colours.svg',
+    320,
+  );
+}
+
+export const SELF_TESTS: SelfTestCase[] = [
+  {
+    id: 'p1-malicious-svg',
+    phase: 'Phase 1',
+    name: 'Malicious SVG neutralised (scripts/on*/external hrefs stripped; #refs & data: kept)',
+    run: (): SelfTestResult => {
+      const malicious = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" onload="alert(1)">
+        <defs><linearGradient id="g1"><stop offset="0%" stop-color="#8771BC"/></linearGradient></defs>
+        <script>window.hacked = true;</script>
+        <foreignObject width="50" height="50"><body xmlns="http://www.w3.org/1999/xhtml">hi</body></foreignObject>
+        <a href="https://evil.example.com/phish"><rect width="50" height="50" fill="url(#g1)" onclick="evil()"/></a>
+        <a href="javascript:alert(2)"><circle cx="50" cy="50" r="20"/></a>
+        <image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" width="10" height="10"/>
+      </svg>`;
+
+      const parsed = parseAndSanitizeSVG(malicious, 'evil.svg', malicious.length);
+      const out = parsed.svgMarkup.toLowerCase();
+      const hasScript = out.includes('<script');
+      const hasForeign = out.includes('<foreignobject');
+      const hasOnAttr = /\son(load|click|error)=/.test(out);
+      const hasJs = out.includes('javascript:');
+      const hasExtHref = out.includes('https://evil.example.com');
+      const keptDataImg = out.includes('data:image/png;base64,');
+      const keptInternalGrad = out.includes('url(#pp_s');
+
+      const passed =
+        !hasScript &&
+        !hasForeign &&
+        !hasOnAttr &&
+        !hasJs &&
+        !hasExtHref &&
+        keptDataImg &&
+        keptInternalGrad;
+
+      return {
+        id: 'p1-malicious-svg',
+        phase: 'Phase 1',
+        name: 'Malicious SVG neutralised (scripts/on*/external hrefs stripped; #refs & data: kept)',
+        passed,
+        expected: 'Zero dangerous tags/attrs/URLs; #ref and data:image/png preserved',
+        actual: passed
+          ? `Clean (stripped ${parsed.securityReport?.removedElements ?? 0} tags, ${parsed.securityReport?.removedAttributes ?? 0} attrs, ${parsed.securityReport?.strippedExternalRefs ?? 0} external URLs)`
+          : `Failed flags: script=${hasScript}, fo=${hasForeign}, on*=${hasOnAttr}, js=${hasJs}, ext=${hasExtHref}, data=${keptDataImg}, ref=${keptInternalGrad}`,
+      };
+    },
+  },
+  {
+    id: 'p1-malformed-svg',
+    phase: 'Phase 1',
+    name: 'Malformed SVG rejected',
+    run: (): SelfTestResult => {
+      let threw = false;
+      let msg = '';
+      try {
+        parseAndSanitizeSVG('<svg><unclosed></svg>', 'broken.svg', 24);
+      } catch (err) {
+        threw = true;
+        msg = err instanceof Error ? err.message : String(err);
+      }
+      return {
+        id: 'p1-malformed-svg',
+        phase: 'Phase 1',
+        name: 'Malformed SVG rejected',
+        passed: threw,
+        expected: 'Throws parse error',
+        actual: threw ? `Rejected: ${msg}` : 'Did not throw',
+      };
+    },
+  },
+  {
+    id: 'p1-raster-wrap',
+    phase: 'Phase 1',
+    name: 'Raster wrapped as SVG TileSource with native dimensions',
+    run: (): SelfTestResult => {
+      const raster = wrapRasterAsTileSource({
+        dataUrl: 'data:image/png;base64,AAAA',
+        pixelWidth: 640,
+        pixelHeight: 480,
+        filename: 'photo.png',
+        fileSizeBytes: 1024,
+      });
+      const passed =
+        raster.kind === 'raster' &&
+        raster.width === 640 &&
+        raster.height === 480 &&
+        Math.abs(raster.aspect - 640 / 480) < 1e-6 &&
+        raster.svgMarkup.includes('<svg') &&
+        raster.svgMarkup.includes('<image');
+      return {
+        id: 'p1-raster-wrap',
+        phase: 'Phase 1',
+        name: 'Raster wrapped as SVG TileSource with native dimensions',
+        passed,
+        expected: '640×480 SVG wrapper',
+        actual: `${raster.width}×${raster.height}, hasImage=${raster.svgMarkup.includes('<image')}`,
+      };
+    },
+  },
+  {
+    id: 'p2-a4-35mm',
+    phase: 'Phase 2',
+    name: '35 mm tile on A4 portrait → 6 cols × 8.48 rows',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      const layout = buildLayout(cfg, src);
+      const sec = layout.sections[0];
+      const truncRows = Math.floor(sec.exactRows * 100) / 100;
+      const passed = sec.exactCols === 6 && truncRows === 8.48;
+      return {
+        id: 'p2-a4-35mm',
+        phase: 'Phase 2',
+        name: '35 mm tile on A4 portrait → 6 cols × 8.48 rows',
+        passed,
+        expected: '6 cols, 8.48 rows',
+        actual: `${sec.exactCols} cols, ${truncRows} rows (${sec.placements.length} tiles)`,
+      };
+    },
+  },
+  {
+    id: 'p2-landscape-unchanged',
+    phase: 'Phase 2',
+    name: 'Switch A4 to landscape → tile size unchanged (35 × 35 mm)',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      const portraitLayout = buildLayout(cfg, src);
+      cfg.paper.orientation = 'landscape';
+      const landscapeLayout = buildLayout(cfg, src);
+      const pSec = portraitLayout.sections[0];
+      const lSec = landscapeLayout.sections[0];
+      const passed =
+        landscapeLayout.pageWidthMm === 297 &&
+        landscapeLayout.pageHeightMm === 210 &&
+        lSec.tileWidthMm === pSec.tileWidthMm &&
+        lSec.tileHeightMm === pSec.tileHeightMm;
+      return {
+        id: 'p2-landscape-unchanged',
+        phase: 'Phase 2',
+        name: 'Switch A4 to landscape → tile size unchanged (35 × 35 mm)',
+        passed,
+        expected: '297×210 mm sheet, tile 35×35 mm',
+        actual: `${landscapeLayout.pageWidthMm}×${landscapeLayout.pageHeightMm} mm, tile ${lSec.tileWidthMm}×${lSec.tileHeightMm} mm`,
+      };
+    },
+  },
+  {
+    id: 'p2-35-to-20',
+    phase: 'Phase 2',
+    name: '35 mm → 20 mm → smaller tile and more placements',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg35 = createDefaultConfig(src);
+      const l35 = buildLayout(cfg35, src);
+      const cfg20 = createDefaultConfig(src);
+      cfg20.tile.widthMm = 20;
+      cfg20.tile.heightMm = 20;
+      const l20 = buildLayout(cfg20, src);
+
+      const c35 = l35.sections[0].placements.length;
+      const c20 = l20.sections[0].placements.length;
+      const passed = l20.sections[0].tileWidthMm === 20 && c20 > c35;
+      return {
+        id: 'p2-35-to-20',
+        phase: 'Phase 2',
+        name: '35 mm → 20 mm → smaller tile and more placements',
+        passed,
+        expected: 'tile 20 mm, placements > 35 mm count',
+        actual: `35 mm: ${c35} tiles; 20 mm: ${c20} tiles`,
+      };
+    },
+  },
+  {
+    id: 'p2-edge-clip',
+    phase: 'Phase 2',
+    name: 'Edge tiles clipped to page/section rectangle',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      const layout = buildLayout(cfg, src);
+      const svg = buildLayoutSVG(layout, src);
+      const sec = layout.sections[0];
+      const hasClipDef = svg.includes(
+        `<clipPath id="${sec.clipId}"><rect x="0" y="0" width="210" height="297" /></clipPath>`,
+      );
+      const hasGroupClip = svg.includes(`clip-path="url(#${sec.clipId})"`);
+      const passed = hasClipDef && hasGroupClip;
+      return {
+        id: 'p2-edge-clip',
+        phase: 'Phase 2',
+        name: 'Edge tiles clipped to page/section rectangle',
+        passed,
+        expected: 'clipPath 0,0,210,297 applied to section group',
+        actual: `hasClipDef=${hasClipDef}, hasGroupClip=${hasGroupClip}`,
+      };
+    },
+  },
+  {
+    id: 'p2-section-grid-table',
+    phase: 'Phase 2',
+    name: 'Section grid table (2..16), 2×4 = 105×74.25 mm, prime N→1×N warning',
+    run: (): SelfTestResult => {
+      const expectedTable: Array<[number, number, number]> = [
+        [2, 1, 2],
+        [4, 2, 2],
+        [6, 2, 3],
+        [8, 2, 4],
+        [9, 3, 3],
+        [10, 2, 5],
+        [12, 3, 4],
+        [16, 4, 4],
+      ];
+      const mismatches: string[] = [];
+      for (const [n, expC, expR] of expectedTable) {
+        const res = resolveSectionGrid(210, 297, {
+          count: n,
+          gridMode: 'auto',
+          manualCols: 1,
+          manualRows: 1,
+        });
+        if (res.cols !== expC || res.rows !== expR) {
+          mismatches.push(`${n}->${res.cols}×${res.rows} (exp ${expC}×${expR})`);
+        }
+      }
+      const cfg8 = createDefaultConfig(null);
+      cfg8.copies.count = 8;
+      const layout8 = buildLayout(cfg8, null);
+      const s8 = layout8.sections[0].rect;
+      const sizeExact = s8.width === 105 && s8.height === 74.25;
+
+      const primeRes = resolveSectionGrid(210, 297, {
+        count: 7,
+        gridMode: 'auto',
+        manualCols: 1,
+        manualRows: 1,
+      });
+      const primeOk =
+        primeRes.cols === 1 && primeRes.rows === 7 && primeRes.primeWarning !== null;
+
+      const passed = mismatches.length === 0 && sizeExact && primeOk;
+      return {
+        id: 'p2-section-grid-table',
+        phase: 'Phase 2',
+        name: 'Section grid table (2..16), 2×4 = 105×74.25 mm, prime N→1×N warning',
+        passed,
+        expected: 'All 8 grid pairs match, 2×4=105×74.25 mm, prime 7→1×7+warning',
+        actual: passed
+          ? `All matched; 2×4=${s8.width}×${s8.height} mm; prime 7→${primeRes.cols}×${primeRes.rows} (warned)`
+          : `mismatches=[${mismatches.join(', ')}], s8=${s8.width}×${s8.height}, prime=${primeRes.cols}×${primeRes.rows}`,
+      };
+    },
+  },
+  {
+    id: 'p2-manual-grid-validation',
+    phase: 'Phase 2',
+    name: 'Manual rows × cols validation',
+    run: (): SelfTestResult => {
+      const bad = resolveSectionGrid(210, 297, {
+        count: 6,
+        gridMode: 'manual',
+        manualCols: 2,
+        manualRows: 2,
+      });
+      const good = resolveSectionGrid(210, 297, {
+        count: 6,
+        gridMode: 'manual',
+        manualCols: 3,
+        manualRows: 2,
+      });
+      const passed =
+        bad.error !== null && good.error === null && good.cols === 3 && good.rows === 2;
+      return {
+        id: 'p2-manual-grid-validation',
+        phase: 'Phase 2',
+        name: 'Manual rows × cols validation',
+        passed,
+        expected: '2×2 for 6 returns error; 3×2 for 6 succeeds',
+        actual: `badError="${bad.error}", good=${good.cols}×${good.rows}`,
+      };
+    },
+  },
+  {
+    id: 'p2-fit-vs-fill',
+    phase: 'Phase 2',
+    name: 'Fit vs Fill uniform scale (2:1 art in 105×148.5 mm section)',
+    run: (): SelfTestResult => {
+      const wideSrc = makeTestWideSource();
+      const cfgFit = createDefaultConfig(wideSrc);
+      cfgFit.copies.count = 4;
+      cfgFit.sectionContent = { mode: 'single', singleFit: 'fit', singleRotationDeg: 0 };
+      const layoutFit = buildLayout(cfgFit, wideSrc);
+      const pFit = layoutFit.sections[0].placements[0];
+
+      const cfgFill = createDefaultConfig(wideSrc);
+      cfgFill.copies.count = 4;
+      cfgFill.sectionContent = { mode: 'single', singleFit: 'fill', singleRotationDeg: 0 };
+      const layoutFill = buildLayout(cfgFill, wideSrc);
+      const pFill = layoutFill.sections[0].placements[0];
+
+      const fitAspectOk = Math.abs(pFit.widthMm / pFit.heightMm - 2) < 1e-4;
+      const fillAspectOk = Math.abs(pFill.widthMm / pFill.heightMm - 2) < 1e-4;
+      const fitDimsOk = pFit.widthMm === 105 && pFit.heightMm === 52.5;
+      const fillDimsOk = pFill.widthMm === 297 && pFill.heightMm === 148.5;
+
+      const passed = fitAspectOk && fillAspectOk && fitDimsOk && fillDimsOk;
+      return {
+        id: 'p2-fit-vs-fill',
+        phase: 'Phase 2',
+        name: 'Fit vs Fill uniform scale (2:1 art in 105×148.5 mm section)',
+        passed,
+        expected: 'Fit=105×52.5 mm, Fill=297×148.5 mm (2:1 preserved)',
+        actual: `Fit=${pFit.widthMm}×${pFit.heightMm} mm, Fill=${pFill.widthMm}×${pFill.heightMm} mm`,
+      };
+    },
+  },
+  {
+    id: 'p2-determinism',
+    phase: 'Phase 2',
+    name: 'Determinism: identical config produces identical SVG text',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.copies.count = 4;
+      cfg.tile.repeatMode = 'half-drop';
+      const svg1 = buildLayoutSVG(buildLayout(cfg, src), src, cfg.colourMap, {
+        includeGuides: true,
+      });
+      const svg2 = buildLayoutSVG(buildLayout(cfg, src), src, cfg.colourMap, {
+        includeGuides: true,
+      });
+      const passed = svg1 === svg2 && svg1.length > 200;
+      return {
+        id: 'p2-determinism',
+        phase: 'Phase 2',
+        name: 'Determinism: identical config produces identical SVG text',
+        passed,
+        expected: 'Exact string equality',
+        actual: passed ? `Identical (${svg1.length} chars)` : 'Outputs differed',
+      };
+    },
+  },
+  {
+    id: 'p3-extract-viewbox-immutable',
+    phase: 'Phase 3',
+    name: 'Extracted tile viewBox equals selection; original source unchanged',
+    run: (): SelfTestResult => {
+      const original = makeTestWideSource();
+      const origSnapshot = JSON.stringify(original);
+      const region = { minX: 25, minY: 10, width: 60, height: 60 };
+
+      const extracted = extractTileSource(original, region);
+      const vbMatch =
+        extracted.viewBox.minX === 25 &&
+        extracted.viewBox.minY === 10 &&
+        extracted.viewBox.width === 60 &&
+        extracted.viewBox.height === 60;
+      const svgHasVb = extracted.svgMarkup.includes('viewBox="25 10 60 60"');
+      const originalUnchanged = JSON.stringify(original) === origSnapshot;
+      const passed = vbMatch && svgHasVb && originalUnchanged;
+
+      return {
+        id: 'p3-extract-viewbox-immutable',
+        phase: 'Phase 3',
+        name: 'Extracted tile viewBox equals selection; original source unchanged',
+        passed,
+        expected: 'viewBox="25 10 60 60", original untouched',
+        actual: `viewBox="${extracted.viewBox.minX} ${extracted.viewBox.minY} ${extracted.viewBox.width} ${extracted.viewBox.height}", originalUnchanged=${originalUnchanged}`,
+      };
+    },
+  },
+  {
+    id: 'p4-one-eighth-a4',
+    phase: 'Phase 4',
+    name: '1/8 on A4 portrait → 2×4 grid and 105 × 74.25 mm each',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.copies.count = 8;
+      const layout = buildLayout(cfg, src);
+      const sec = layout.sections[0].rect;
+      const passed =
+        layout.cols === 2 &&
+        layout.rows === 4 &&
+        sec.width === 105 &&
+        sec.height === 74.25;
+
+      return {
+        id: 'p4-one-eighth-a4',
+        phase: 'Phase 4',
+        name: '1/8 on A4 portrait → 2×4 grid and 105 × 74.25 mm each',
+        passed,
+        expected: '2×4 grid, 105 × 74.25 mm',
+        actual: `${layout.cols}×${layout.rows} grid, ${sec.width} × ${sec.height} mm`,
+      };
+    },
+  },
+  {
+    id: 'p4-prime-seven-warning',
+    phase: 'Phase 4',
+    name: 'Custom 7 copies gives warning flag',
+    run: (): SelfTestResult => {
+      const cfg = createDefaultConfig(null);
+      cfg.copies.count = 7;
+      const layout = buildLayout(cfg, null);
+      const passed =
+        layout.cols === 1 &&
+        layout.rows === 7 &&
+        layout.primeWarning !== null &&
+        layout.primeWarning.toLowerCase().includes('unusual section shapes');
+
+      return {
+        id: 'p4-prime-seven-warning',
+        phase: 'Phase 4',
+        name: 'Custom 7 copies gives warning flag',
+        passed,
+        expected: '1×7 grid with unusual section shapes warning',
+        actual: `${layout.cols}×${layout.rows}, warning="${layout.primeWarning ?? 'none'}"`,
+      };
+    },
+  },
+  {
+    id: 'p4-guides-off',
+    phase: 'Phase 4',
+    name: 'Guides off omits guides group from SVG output',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.copies.count = 4;
+      const layout = buildLayout(cfg, src);
+      const svgWithGuides = buildLayoutSVG(layout, src, cfg.colourMap, {
+        includeGuides: true,
+      });
+      const svgWithoutGuides = buildLayoutSVG(layout, src, cfg.colourMap, {
+        includeGuides: false,
+      });
+      const hasWhenOn = svgWithGuides.includes('id="guides"');
+      const absentWhenOff = !svgWithoutGuides.includes('id="guides"');
+      const passed = hasWhenOn && absentWhenOff;
+
+      return {
+        id: 'p4-guides-off',
+        phase: 'Phase 4',
+        name: 'Guides off omits guides group from SVG output',
+        passed,
+        expected: 'id="guides" present when on, absent when off',
+        actual: `hasWhenOn=${hasWhenOn}, absentWhenOff=${absentWhenOff}`,
+      };
+    },
+  },
+  {
+    id: 'p5-colour-replacement',
+    phase: 'Phase 5',
+    name: 'Replacing #D85F78 updates fill, stroke, inline style, and CSS class only',
+    run: (): SelfTestResult => {
+      const src = makeTestMultiColourSource();
+      const origSnapshot = JSON.stringify(src);
+      const replaced = applyColourMapToSvgInnerContent(src.innerMarkup, {
+        '#D85F78': '#7A5EA8',
+      });
+      const upper = replaced.toUpperCase();
+      const oldGone = !upper.includes('#D85F78');
+      const newCount = (upper.match(/#7A5EA8/g) ?? []).length;
+      const otherUntouched =
+        upper.includes('#587B64') && upper.includes('#262027');
+      const opacityPreserved = replaced.includes('opacity: 0.7');
+      const sourceUnchanged = JSON.stringify(src) === origSnapshot;
+      const passed =
+        oldGone &&
+        newCount === 4 &&
+        otherUntouched &&
+        opacityPreserved &&
+        sourceUnchanged;
+
+      return {
+        id: 'p5-colour-replacement',
+        phase: 'Phase 5',
+        name: 'Replacing #D85F78 updates fill, stroke, inline style, and CSS class only',
+        passed,
+        expected: '0 #D85F78 remaining, 4 #7A5EA8 replacements, #587B64/#262027 & opacity untouched',
+        actual: `oldGone=${oldGone}, newCount=${newCount}, otherUntouched=${otherUntouched}, opacityPreserved=${opacityPreserved}, sourceUnchanged=${sourceUnchanged}`,
+      };
+    },
+  },
+  {
+    id: 'p6-svg-mm-dimensions',
+    phase: 'Phase 6',
+    name: 'Exported SVG width/height attributes equal paper size in mm',
+    run: async (): Promise<SelfTestResult> => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      const layout = buildLayout(cfg, src);
+      const res = exportLayoutToSVG(layout, src, cfg);
+      const text = await res.blob.text();
+      const passed =
+        text.includes('width="210mm"') &&
+        text.includes('height="297mm"') &&
+        text.includes('viewBox="0 0 210 297"');
+
+      return {
+        id: 'p6-svg-mm-dimensions',
+        phase: 'Phase 6',
+        name: 'Exported SVG width/height equal paper size in mm (210mm × 297mm)',
+        passed,
+        expected: 'width="210mm" height="297mm" viewBox="0 0 210 297"',
+        actual: passed ? 'Matched 210mm × 297mm' : text.slice(0, 140),
+      };
+    },
+  },
+  {
+    id: 'p6-pdf-a4-page-size',
+    phase: 'Phase 6',
+    name: 'Exported PDF page size equals 595.28 × 841.89 pt for A4',
+    run: async (): Promise<SelfTestResult> => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      const layout = buildLayout(cfg, src);
+      const res = await exportLayoutToPDF(layout, src, cfg);
+      const wPt = res.meta?.pageWidthPt ?? 0;
+      const hPt = res.meta?.pageHeightPt ?? 0;
+      const passed =
+        Math.abs(wPt - 595.28) < 0.05 &&
+        Math.abs(hPt - 841.89) < 0.05 &&
+        res.blob.size > 500;
+
+      return {
+        id: 'p6-pdf-a4-page-size',
+        phase: 'Phase 6',
+        name: 'Exported PDF page size equals 595.28 × 841.89 pt for A4',
+        passed,
+        expected: '595.28 × 841.89 pt',
+        actual: `${wPt} × ${hPt} pt (${res.blob.size} bytes)`,
+      };
+    },
+  },
+];
+
+export const ACCEPTANCE_TESTS: SelfTestCase[] = [
+  {
+    id: 'acc-1-basic-repeat',
+    phase: 'Spec 1',
+    name: 'Test 1 — Basic repeat (35 mm on A4 portrait → 6 × 8.48)',
+    run: SELF_TESTS.find((t) => t.id === 'p2-a4-35mm')!.run,
+  },
+  {
+    id: 'acc-2-no-stretching',
+    phase: 'Spec 2',
+    name: 'Test 2 — No stretching (uniform scale across Repeat, Fit, and Fill)',
+    run: (): SelfTestResult => {
+      const wide = makeTestWideSource(); // 2:1
+      const cfgRepeat = createDefaultConfig(wide);
+      const lRep = buildLayout(cfgRepeat, wide);
+      const pRep = lRep.sections[0].placements[0];
+      const repRatioOk = Math.abs(pRep.widthMm / pRep.heightMm - 2) < 1e-4;
+
+      const cfgFit = createDefaultConfig(wide);
+      cfgFit.sectionContent = { mode: 'single', singleFit: 'fit', singleRotationDeg: 0 };
+      const pFit = buildLayout(cfgFit, wide).sections[0].placements[0];
+      const fitRatioOk = Math.abs(pFit.widthMm / pFit.heightMm - 2) < 1e-4;
+
+      const cfgFill = createDefaultConfig(wide);
+      cfgFill.sectionContent = { mode: 'single', singleFit: 'fill', singleRotationDeg: 0 };
+      const pFill = buildLayout(cfgFill, wide).sections[0].placements[0];
+      const fillRatioOk = Math.abs(pFill.widthMm / pFill.heightMm - 2) < 1e-4;
+
+      const passed = repRatioOk && fitRatioOk && fillRatioOk;
+      return {
+        id: 'acc-2-no-stretching',
+        phase: 'Spec 2',
+        name: 'Test 2 — No stretching (uniform scale across Repeat, Fit, and Fill)',
+        passed,
+        expected: '2:1 aspect preserved in Repeat, Fit, and Fill',
+        actual: `Repeat=${(pRep.widthMm / pRep.heightMm).toFixed(3)}, Fit=${(pFit.widthMm / pFit.heightMm).toFixed(3)}, Fill=${(pFill.widthMm / pFill.heightMm).toFixed(3)}`,
+      };
+    },
+  },
+  {
+    id: 'acc-3-tile-resizing',
+    phase: 'Spec 3',
+    name: 'Test 3 — Tile resizing (35 mm → 20 mm increases placements)',
+    run: SELF_TESTS.find((t) => t.id === 'p2-35-to-20')!.run,
+  },
+  {
+    id: 'acc-4-colour-replacement',
+    phase: 'Spec 4',
+    name: 'Test 4 — Colour replacement (#D85F78 across fill/stroke/style/class)',
+    run: SELF_TESTS.find((t) => t.id === 'p5-colour-replacement')!.run,
+  },
+  {
+    id: 'acc-5-edge-clipping',
+    phase: 'Spec 5',
+    name: 'Test 5 — Edge clipping (section clipPath matches sheet bounds)',
+    run: SELF_TESTS.find((t) => t.id === 'p2-edge-clip')!.run,
+  },
+  {
+    id: 'acc-6-source-preservation',
+    phase: 'Spec 6',
+    name: 'Test 6 — Source preservation (immutable after extract, colour & layout edits)',
+    run: (): SelfTestResult => {
+      const original = makeTestMultiColourSource();
+      const snapshot = JSON.stringify(original);
+      const extracted = extractTileSource(original, {
+        minX: 10,
+        minY: 10,
+        width: 50,
+        height: 50,
+      });
+      const cfg = createDefaultConfig(extracted);
+      cfg.colourMap = { '#D85F78': '#8771BC' };
+      cfg.copies.count = 4;
+      const layout = buildLayout(cfg, extracted);
+      buildLayoutSVG(layout, extracted, cfg.colourMap);
+      const preserved = JSON.stringify(original) === snapshot;
+
+      return {
+        id: 'acc-6-source-preservation',
+        phase: 'Spec 6',
+        name: 'Test 6 — Source preservation (original immutable across all edits)',
+        passed: preserved,
+        expected: 'Original TileSource byte-identical after extract + colour + layout',
+        actual: preserved ? 'Preserved byte-identical' : 'Original mutated!',
+      };
+    },
+  },
+  {
+    id: 'acc-7-pdf-page-size',
+    phase: 'Spec 7',
+    name: 'Test 7 — PDF page size (595.28 × 841.89 pt for A4)',
+    run: SELF_TESTS.find((t) => t.id === 'p6-pdf-a4-page-size')!.run,
+  },
+  {
+    id: 'acc-copies-grid',
+    phase: 'Copies',
+    name: 'Copies Per Sheet — 1/2..1/16 grid, 1/8 = 105×74.25 mm, prime 7 warning',
+    run: SELF_TESTS.find((t) => t.id === 'p2-section-grid-table')!.run,
+  },
+  {
+    id: 'acc-copies-manual-guides',
+    phase: 'Copies',
+    name: 'Copies Per Sheet — Manual grid validation & guides-off exclusion',
+    run: (): SelfTestResult => {
+      const r1 = SELF_TESTS.find((t) => t.id === 'p2-manual-grid-validation')!.run() as SelfTestResult;
+      const r2 = SELF_TESTS.find((t) => t.id === 'p4-guides-off')!.run() as SelfTestResult;
+      const passed = r1.passed && r2.passed;
+      return {
+        id: 'acc-copies-manual-guides',
+        phase: 'Copies',
+        name: 'Copies Per Sheet — Manual grid validation & guides-off exclusion',
+        passed,
+        expected: 'Manual mismatch errors & guides off omits <g id="guides">',
+        actual: `manual=${r1.passed}, guidesOff=${r2.passed}`,
+      };
+    },
+  },
+  {
+    id: 'acc-20k-cap',
+    phase: 'Hardening',
+    name: 'Hardening — 1 mm tile caps total placements cleanly at 20,000',
+    run: (): SelfTestResult => {
+      const src = makeTestSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.tile.widthMm = 1;
+      cfg.tile.heightMm = 1;
+      const layout = buildLayout(cfg, src);
+      const total = layout.sections.reduce((acc, s) => acc + s.placements.length, 0);
+      const passed =
+        total === MAX_TOTAL_PLACEMENTS && layout.placementLimitWarning !== null;
+      return {
+        id: 'acc-20k-cap',
+        phase: 'Hardening',
+        name: 'Hardening — 1 mm tile caps total placements at 20,000 with warning',
+        passed,
+        expected: '20000 placements with placementLimitWarning',
+        actual: `${total} placements, warning="${layout.placementLimitWarning ?? 'none'}"`,
+      };
+    },
+  },
+];
+
+export async function runTestSuite(cases: SelfTestCase[]): Promise<SelfTestResult[]> {
+  const results: SelfTestResult[] = [];
+  for (const test of cases) {
+    try {
+      results.push(await test.run());
+    } catch (err) {
+      results.push({
+        id: test.id,
+        phase: test.phase,
+        name: test.name,
+        passed: false,
+        expected: 'Clean execution',
+        actual: `Threw: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+  return results;
+}
+
+export function runAllSelfTests(): Promise<SelfTestResult[]> {
+  return runTestSuite(SELF_TESTS);
+}
+
+export function runAcceptanceTests(): Promise<SelfTestResult[]> {
+  return runTestSuite(ACCEPTANCE_TESTS);
+}

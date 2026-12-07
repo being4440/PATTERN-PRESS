@@ -1,0 +1,279 @@
+import { Maximize2, Minus, Plus } from 'lucide-react';
+import {
+  MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { buildLayoutSVG } from './layoutEngine';
+import { formatMm } from './paper';
+import { LayoutModel, PatternConfig, TileSource } from './types';
+
+interface PreviewCanvasProps {
+  layoutModel: LayoutModel;
+  source: TileSource | null;
+  config: PatternConfig;
+  showRepeatBoundaries: boolean;
+  showCuttingGuides: boolean;
+}
+
+export function PreviewCanvas({
+  layoutModel,
+  source,
+  config,
+  showRepeatBoundaries,
+  showCuttingGuides,
+}: PreviewCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 800, height: 640 });
+  const [zoomMultiplier, setZoomMultiplier] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(
+    null,
+  );
+
+  // Measure available canvas container
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ width: rect.width, height: rect.height });
+      }
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Single source of truth: ONLY render buildLayoutSVG() output
+  const svgString = useMemo(
+    () =>
+      buildLayoutSVG(layoutModel, source, config.colourMap, {
+        includeGuides: showCuttingGuides,
+        showRepeatBoundaries,
+      }),
+    [layoutModel, source, config.colourMap, showCuttingGuides, showRepeatBoundaries],
+  );
+
+  // Convert SVG string to safe Blob URL for crisp vector rendering in <img>
+  const [svgBlobUrl, setSvgBlobUrl] = useState<string>('');
+  useEffect(() => {
+    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    setSvgBlobUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [svgString]);
+
+  // Base fit-to-screen pixel dimensions preserving exact page aspect ratio
+  const fitSheetDims = useMemo(() => {
+    const padX = 72;
+    const padY = 96;
+    const availW = Math.max(200, viewportSize.width - padX);
+    const availH = Math.max(200, viewportSize.height - padY);
+    const pageAspect = layoutModel.pageWidthMm / layoutModel.pageHeightMm;
+
+    let width = availW;
+    let height = width / pageAspect;
+    if (height > availH) {
+      height = availH;
+      width = height * pageAspect;
+    }
+    return { width, height };
+  }, [viewportSize.width, viewportSize.height, layoutModel.pageWidthMm, layoutModel.pageHeightMm]);
+
+  const handleFitToScreen = useCallback(() => {
+    setZoomMultiplier(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const clampZoom = (z: number) => Math.min(6, Math.max(0.25, Math.round(z * 100) / 100));
+
+  // Ctrl + scroll zoom
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        setZoomMultiplier((prev) => clampZoom(prev * factor));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const handleMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    setIsPanning(true);
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+  };
+
+  useEffect(() => {
+    if (!isPanning) return;
+    const onMove = (e: MouseEvent) => {
+      if (!dragStartRef.current) return;
+      setPan({
+        x: dragStartRef.current.panX + (e.clientX - dragStartRef.current.x),
+        y: dragStartRef.current.panY + (e.clientY - dragStartRef.current.y),
+      });
+    };
+    const onUp = () => {
+      setIsPanning(false);
+      dragStartRef.current = null;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isPanning]);
+
+  const orientationLabel =
+    Math.abs(layoutModel.pageWidthMm - layoutModel.pageHeightMm) < 0.01
+      ? 'Square'
+      : layoutModel.pageWidthMm > layoutModel.pageHeightMm
+        ? 'Landscape'
+        : 'Portrait';
+
+  const dimensionsLabel = `${formatMm(layoutModel.pageWidthMm)} × ${formatMm(layoutModel.pageHeightMm)} mm`;
+  const renderedWidth = fitSheetDims.width * zoomMultiplier;
+  const renderedHeight = fitSheetDims.height * zoomMultiplier;
+
+  return (
+    <div className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-linen">
+      {/* Interactive Pan/Zoom Surface */}
+      <div
+        ref={containerRef}
+        onMouseDown={handleMouseDown}
+        className={`relative flex-1 overflow-hidden flex items-center justify-center select-none ${
+          isPanning ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
+      >
+        {/* Scaled Sheet Container */}
+        <div
+          style={{
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
+            width: `${renderedWidth}px`,
+            height: `${renderedHeight}px`,
+          }}
+          className="relative shrink-0 transition-[box-shadow] duration-150"
+        >
+          {/* Crisp Paper Sheet with Boundary & Drop Shadow */}
+          <div className="w-full h-full bg-white border border-ink/15 shadow-[0_14px_40px_rgba(38,32,39,0.12),0_2px_8px_rgba(38,32,39,0.06)] overflow-hidden relative">
+            {svgBlobUrl && (
+              <img
+                src={svgBlobUrl}
+                alt={`Pattern sheet preview (${dimensionsLabel})`}
+                draggable={false}
+                className="block w-full h-full pointer-events-none select-none"
+              />
+            )}
+
+            {/* Empty Prompt Overlay when no artwork is uploaded */}
+            {!source && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
+                <div className="max-w-xs space-y-1.5">
+                  <p className="font-display text-sm font-semibold text-ink/75">
+                    Ready for artwork
+                  </p>
+                  <p className="text-xs text-ink-muted leading-relaxed">
+                    Upload an SVG, PNG, JPEG, or WebP file in the left panel to populate this{' '}
+                    <span className="font-mono tabular-nums">{dimensionsLabel}</span> sheet.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Exact Dimensions & Orientation Label directly beneath the paper */}
+          <div className="mt-2.5 flex items-center justify-center gap-2 text-xs text-ink-muted pointer-events-none">
+            <span className="font-mono tabular-nums font-medium text-ink">
+              {dimensionsLabel}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{orientationLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">
+              {layoutModel.cols}×{layoutModel.rows} grid
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Canvas Zoom & Fit Controls */}
+      <div className="shrink-0 h-11 px-4 bg-paper/90 border-t border-border-soft flex items-center justify-between gap-4 text-xs">
+        <div className="flex items-center gap-2 text-ink-muted min-w-0 truncate">
+          <span className="font-mono tabular-nums text-ink font-medium">
+            {dimensionsLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="hidden sm:inline">
+            {layoutModel.effectiveMarginMm === 0
+              ? 'Full bleed'
+              : `${formatMm(layoutModel.effectiveMarginMm)} mm margin`}
+          </span>
+          {source && layoutModel.sections[0] && (
+            <>
+              <span aria-hidden="true" className="hidden sm:inline">
+                ·
+              </span>
+              <span className="hidden md:inline font-mono tabular-nums">
+                {config.sectionContent.mode === 'repeat'
+                  ? `Tile ${formatMm(layoutModel.sections[0].tileWidthMm)} × ${formatMm(layoutModel.sections[0].tileHeightMm)} mm`
+                  : `Single (${config.sectionContent.singleFit})`}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-ink-muted mr-2 hidden lg:inline">
+            Drag to pan · Ctrl+scroll to zoom
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoomMultiplier((z) => clampZoom(z / 1.2))}
+            aria-label="Zoom out"
+            className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink transition-colors"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <span className="w-12 text-center font-mono tabular-nums text-ink font-medium">
+            {Math.round(zoomMultiplier * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoomMultiplier((z) => clampZoom(z * 1.2))}
+            aria-label="Zoom in"
+            className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitToScreen}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep font-medium transition-colors ml-1 whitespace-nowrap"
+          >
+            <Maximize2 className="w-3 h-3" />
+            Fit
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

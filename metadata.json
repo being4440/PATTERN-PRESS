@@ -1,0 +1,6 @@
+{
+  "name": "PatternPress",
+  "description": "Client-side print-ready repeating-pattern sheet studio for origami paper, wrapping paper, and scrapbook paper.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
