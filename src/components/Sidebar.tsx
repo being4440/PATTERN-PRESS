@@ -83,6 +83,11 @@ const TILE_PRESETS: Array<{ id: TileSizePreset; label: string; mm?: number }> = 
   { id: 'small', label: 'Small 25', mm: 25 },
   { id: 'medium', label: 'Medium 35', mm: 35 },
   { id: 'large', label: 'Large 50', mm: 50 },
+  { id: '150', label: '150', mm: 150 },
+  { id: '200', label: '200', mm: 200 },
+  { id: '250', label: '250', mm: 250 },
+  { id: '300', label: '300', mm: 300 },
+  { id: '350', label: '350', mm: 350 },
   { id: 'custom', label: 'Custom' },
 ];
 

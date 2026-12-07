@@ -62,7 +62,17 @@ export interface PaperConfig {
   backgroundColor: string;
 }
 
-export type TileSizePreset = 'tiny' | 'small' | 'medium' | 'large' | 'custom';
+export type TileSizePreset =
+  | 'tiny'
+  | 'small'
+  | 'medium'
+  | 'large'
+  | '150'
+  | '200'
+  | '250'
+  | '300'
+  | '350'
+  | 'custom';
 export type RepeatMode = 'grid' | 'half-drop' | 'brick' | 'mirror';
 export type TileOriginMode = 'top-left' | 'center' | 'manual';
 
