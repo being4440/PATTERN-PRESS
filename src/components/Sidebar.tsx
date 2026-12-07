@@ -14,12 +14,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { ChangeEvent, DragEvent, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  PRESET_PALETTES,
-  buildLuminanceRankedColourMap,
-  extractColoursFromSvgMarkup,
-  normalizeColourToHex,
-} from '../core/colourEditor';
+import { extractColoursFromSvgMarkup } from '../core/colourEditor';
 import { getLowDpiWarning } from '../core/exporter';
 import {
   buildLayout,
@@ -48,6 +43,7 @@ import {
 } from '../core/types';
 import { processUploadedFile } from '../core/upload';
 import { CollapsibleSection } from './CollapsibleSection';
+import { PaletteSection } from './PaletteSection';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -215,12 +211,6 @@ export function Sidebar({
   const [lastCustomCopies, setLastCustomCopies] = useState<number>(5);
   const [customCopiesText, setCustomCopiesText] = useState<string>('5');
   const [customCopiesError, setCustomCopiesError] = useState<string | null>(null);
-  const [hexDrafts, setHexDrafts] = useState<Record<string, string>>({});
-
-  // Sync hex drafts whenever colourMap resets or changes externally
-  useEffect(() => {
-    setHexDrafts({});
-  }, [config.colourMap, originalSource]);
 
   // Blob URL for original uploaded artwork thumbnail
   const [thumbUrl, setThumbUrl] = useState<string>('');
@@ -368,8 +358,6 @@ export function Sidebar({
   const manualGridInvalid =
     config.copies.gridMode === 'manual' &&
     manualProduct !== config.copies.count;
-
-  const hasColourChanges = Object.keys(config.colourMap).length > 0;
 
   return (
     <aside className="w-full md:w-80 lg:w-[356px] shrink-0 bg-paper border-b md:border-b-0 md:border-r border-border-soft flex flex-col min-h-0 max-h-[48vh] md:max-h-none">
@@ -1855,172 +1843,18 @@ export function Sidebar({
           helpText="Swap extracted SVG colours individually or apply a curated palette mapped darkest-to-lightest without modifying the original file."
           defaultOpen
         >
-          {originalSource?.kind === 'raster' ? (
-            <p className="text-xs text-ink-muted leading-relaxed">
-              Colour editing is available for SVG files only.
-            </p>
-          ) : !originalSource ? (
-            <p className="text-xs text-ink-muted leading-relaxed">
-              Upload an SVG file to extract and customise its colours.
-            </p>
-          ) : (
-            <div className="space-y-4">
-              {/* Extracted SVG Colours */}
-              {extractedColours.length === 0 ? (
-                <p className="text-xs text-ink-muted">
-                  No replaceable fill or stroke colours were found in this SVG.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-ink-muted">
-                      Artwork colours
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!hasColourChanges}
-                      onClick={onResetColourMap}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-deep hover:underline disabled:opacity-40 disabled:no-underline"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      Reset original colours
-                    </button>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    {extractedColours.map((tok) => {
-                      const currentHex =
-                        config.colourMap[tok.original] ?? tok.original;
-                      const draftVal = hexDrafts[tok.original] ?? currentHex;
-
-                      return (
-                        <div
-                          key={tok.original}
-                          className="flex items-center gap-2 p-1.5 rounded-xl border border-border-soft bg-cream/50"
-                        >
-                          <span
-                            title={`Original: ${tok.original}`}
-                            style={{ backgroundColor: tok.original }}
-                            className="w-4 h-4 rounded-full border border-black/15 shrink-0"
-                          />
-                          <input
-                            type="color"
-                            aria-label={`Replace ${tok.original}`}
-                            value={currentHex}
-                            onChange={(e) => {
-                              const next = e.target.value.toUpperCase();
-                              onUpdateColourEntry(tok.original, next);
-                            }}
-                            className="w-7 h-7 rounded-md border border-border-soft cursor-pointer bg-transparent p-0.5 shrink-0"
-                          />
-                          <input
-                            type="text"
-                            aria-label={`Hex code for ${tok.original}`}
-                            value={draftVal}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              setHexDrafts((d) => ({
-                                ...d,
-                                [tok.original]: raw,
-                              }));
-                              const norm = normalizeColourToHex(raw);
-                              if (norm) {
-                                onUpdateColourEntry(tok.original, norm);
-                              }
-                            }}
-                            onBlur={() => {
-                              setHexDrafts((d) => {
-                                const copy = { ...d };
-                                delete copy[tok.original];
-                                return copy;
-                              });
-                            }}
-                            className="flex-1 min-w-0 px-2 py-1 rounded-md border border-border-soft bg-paper text-xs font-mono uppercase text-ink focus:outline-none focus:border-lavender"
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Background colour quick control */}
-              <div className="pt-2 border-t border-border-soft">
-                <label className="block text-xs font-medium text-ink-muted mb-1.5">
-                  Background colour
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    aria-label="Pattern background colour"
-                    value={config.paper.backgroundColor}
-                    onChange={(e) =>
-                      onUpdatePaper({
-                        backgroundColor: e.target.value.toUpperCase(),
-                      })
-                    }
-                    className="w-7 h-7 rounded-md border border-border-soft cursor-pointer bg-transparent p-0.5 shrink-0"
-                  />
-                  <input
-                    type="text"
-                    aria-label="Pattern background hex"
-                    value={config.paper.backgroundColor}
-                    onChange={(e) =>
-                      onUpdatePaper({ backgroundColor: e.target.value })
-                    }
-                    className="flex-1 px-2 py-1 rounded-md border border-border-soft bg-cream/40 text-xs font-mono uppercase text-ink focus:outline-none focus:border-lavender"
-                  />
-                </div>
-              </div>
-
-              {/* Preset Palettes (Luminance Ranked) */}
-              {extractedColours.length > 0 && (
-                <div className="pt-2 border-t border-border-soft space-y-2">
-                  <div className="text-xs font-medium text-ink-muted">
-                    Preset palettes (mapped by luminance)
-                  </div>
-                  <div className="space-y-1.5">
-                    {PRESET_PALETTES.map((palette) => (
-                      <div
-                        key={palette.id}
-                        className="p-2 rounded-xl border border-border-soft bg-cream/45 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="text-[11px] font-semibold text-ink truncate">
-                            {palette.name}
-                          </div>
-                          <div className="flex items-center gap-1">
-                            {palette.swatches.map((sw) => (
-                              <span
-                                key={sw}
-                                style={{ backgroundColor: sw }}
-                                title={sw}
-                                className="w-4 h-4 rounded-full border border-black/10"
-                              />
-                            ))}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const mapped = buildLuminanceRankedColourMap(
-                              extractedColours.map((c) => c.original),
-                              palette.swatches,
-                            );
-                            onSetColourMap(mapped);
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-lavender-soft text-lavender-deep hover:bg-lavender hover:text-white transition-colors whitespace-nowrap shrink-0"
-                        >
-                          Apply palette
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          <PaletteSection
+            originalSource={originalSource}
+            extractedColours={extractedColours}
+            colourMap={config.colourMap}
+            backgroundColor={config.paper.backgroundColor}
+            onUpdatePaperBackground={(hex) =>
+              onUpdatePaper({ backgroundColor: hex })
+            }
+            onSetColourMap={onSetColourMap}
+            onUpdateColourEntry={onUpdateColourEntry}
+            onResetColourMap={onResetColourMap}
+          />
         </CollapsibleSection>
 
         {/* 7. Advanced */}

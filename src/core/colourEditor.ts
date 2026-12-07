@@ -413,3 +413,366 @@ export function applyColourMapToSvgInnerContent(
     .map((n) => serializer.serializeToString(n))
     .join('');
 }
+
+export const PALETTES_STORAGE_KEY = 'patternpress.palettes';
+export const PALETTE_MAX_NAME_LENGTH = 30;
+export const PALETTE_MIN_COLOURS = 2;
+export const PALETTE_MAX_COLOURS = 8;
+
+export interface CustomPalette {
+  id: string;
+  name: string;
+  swatches: string[];
+}
+
+/**
+ * Strict HEX input normaliser accepting 3 or 6 hex digits with or without leading "#".
+ * Returns uppercase #RRGGBB, or null if invalid.
+ */
+export function normalizeHexInput(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const m3 = trimmed.match(/^#?([0-9a-f]{3})$/i);
+  if (m3) {
+    const [r, g, b] = m3[1].toUpperCase().split('');
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  const m6 = trimmed.match(/^#?([0-9a-f]{6})$/i);
+  if (m6) {
+    return `#${m6[1].toUpperCase()}`;
+  }
+  return null;
+}
+
+export interface PaletteDraftValidation {
+  valid: boolean;
+  nameError: string | null;
+  countError: string | null;
+  slotErrors: Record<number, string>;
+  normalizedName: string;
+  normalizedSwatches: string[];
+}
+
+export function validatePaletteDraft(
+  name: string,
+  draftSwatches: readonly string[],
+): PaletteDraftValidation {
+  const normalizedName = name.trim();
+  let nameError: string | null = null;
+  if (!normalizedName) {
+    nameError = 'Palette name is required.';
+  } else if (normalizedName.length > PALETTE_MAX_NAME_LENGTH) {
+    nameError = `Palette name must be ${PALETTE_MAX_NAME_LENGTH} characters or fewer.`;
+  }
+
+  let countError: string | null = null;
+  if (draftSwatches.length < PALETTE_MIN_COLOURS) {
+    countError = `Add at least ${PALETTE_MIN_COLOURS} colours.`;
+  } else if (draftSwatches.length > PALETTE_MAX_COLOURS) {
+    countError = `Maximum ${PALETTE_MAX_COLOURS} colours allowed.`;
+  }
+
+  const slotErrors: Record<number, string> = {};
+  const normalizedSwatches: string[] = [];
+  draftSwatches.forEach((raw, idx) => {
+    const norm = normalizeHexInput(raw);
+    if (!norm) {
+      slotErrors[idx] = 'Enter a valid HEX like #D85F78';
+    } else {
+      normalizedSwatches.push(norm);
+    }
+  });
+
+  const valid =
+    !nameError && !countError && Object.keys(slotErrors).length === 0;
+
+  return {
+    valid,
+    nameError,
+    countError,
+    slotErrors,
+    normalizedName,
+    normalizedSwatches,
+  };
+}
+
+export function nextDefaultPaletteName(existing: readonly CustomPalette[]): string {
+  const taken = new Set(existing.map((p) => p.name.toLowerCase()));
+  let idx = 1;
+  while (taken.has(`my palette ${idx}`)) {
+    idx += 1;
+  }
+  return `My palette ${idx}`.slice(0, PALETTE_MAX_NAME_LENGTH);
+}
+
+export function dedupePaletteName(
+  desiredName: string,
+  existingNames: ReadonlySet<string>,
+): string {
+  const base = desiredName.trim().slice(0, PALETTE_MAX_NAME_LENGTH) || 'Imported palette';
+  if (!existingNames.has(base.toLowerCase())) {
+    return base;
+  }
+  let n = 2;
+  while (true) {
+    const suffix = ` (${n})`;
+    const candidate = `${base.slice(0, Math.max(1, PALETTE_MAX_NAME_LENGTH - suffix.length))}${suffix}`;
+    if (!existingNames.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    n += 1;
+  }
+}
+
+function makePaletteId(): string {
+  return `cp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function sanitizeParsedPalette(entry: unknown): CustomPalette | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const obj = entry as Record<string, unknown>;
+  if (typeof obj.name !== 'string' || !Array.isArray(obj.swatches)) return null;
+  const name = obj.name.trim().slice(0, PALETTE_MAX_NAME_LENGTH);
+  if (!name) return null;
+  if (
+    obj.swatches.length < PALETTE_MIN_COLOURS ||
+    obj.swatches.length > PALETTE_MAX_COLOURS
+  ) {
+    return null;
+  }
+  const swatches: string[] = [];
+  for (const raw of obj.swatches) {
+    if (typeof raw !== 'string') return null;
+    const norm = normalizeHexInput(raw);
+    if (!norm) return null;
+    swatches.push(norm);
+  }
+  const id =
+    typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : makePaletteId();
+  return { id, name, swatches };
+}
+
+export function loadCustomPalettes(
+  storage?: Pick<Storage, 'getItem'> | null,
+): { palettes: CustomPalette[]; storageBlocked: boolean } {
+  let target: Pick<Storage, 'getItem'> | null | undefined = storage;
+  if (target === undefined) {
+    try {
+      target = typeof window !== 'undefined' ? window.localStorage : null;
+    } catch {
+      return { palettes: [], storageBlocked: true };
+    }
+  }
+  if (!target) {
+    return { palettes: [], storageBlocked: false };
+  }
+  try {
+    const raw = target.getItem(PALETTES_STORAGE_KEY);
+    if (!raw) return { palettes: [], storageBlocked: false };
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { palettes: [], storageBlocked: false };
+    const palettes = parsed
+      .map(sanitizeParsedPalette)
+      .filter((p): p is CustomPalette => p !== null);
+    return { palettes, storageBlocked: false };
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      return { palettes: [], storageBlocked: false };
+    }
+    return { palettes: [], storageBlocked: true };
+  }
+}
+
+export function saveCustomPalettes(
+  palettes: readonly CustomPalette[],
+  storage?: Pick<Storage, 'setItem'> | null,
+): { ok: boolean; storageBlocked: boolean } {
+  let target: Pick<Storage, 'setItem'> | null | undefined = storage;
+  if (target === undefined) {
+    try {
+      target = typeof window !== 'undefined' ? window.localStorage : null;
+    } catch {
+      return { ok: false, storageBlocked: true };
+    }
+  }
+  if (!target) {
+    return { ok: false, storageBlocked: true };
+  }
+  try {
+    target.setItem(PALETTES_STORAGE_KEY, JSON.stringify(palettes));
+    return { ok: true, storageBlocked: false };
+  } catch {
+    return { ok: false, storageBlocked: true };
+  }
+}
+
+export function createCustomPalette(
+  name: string,
+  swatches: readonly string[],
+): CustomPalette {
+  const check = validatePaletteDraft(name, swatches);
+  if (!check.valid) {
+    throw new Error(
+      check.nameError ?? check.countError ?? 'Enter a valid HEX like #D85F78',
+    );
+  }
+  return {
+    id: makePaletteId(),
+    name: check.normalizedName,
+    swatches: check.normalizedSwatches,
+  };
+}
+
+export function duplicateCustomPalette(
+  palette: CustomPalette,
+  existing: readonly CustomPalette[],
+): CustomPalette {
+  const taken = new Set(existing.map((p) => p.name.toLowerCase()));
+  const base = `${palette.name} copy`.slice(0, PALETTE_MAX_NAME_LENGTH);
+  const name = dedupePaletteName(
+    taken.has(base.toLowerCase()) ? palette.name : base,
+    taken,
+  );
+  return {
+    id: makePaletteId(),
+    name,
+    swatches: [...palette.swatches],
+  };
+}
+
+export function exportPalettesToJson(palettes: readonly CustomPalette[]): string {
+  return JSON.stringify(
+    {
+      format: 'patternpress.palettes',
+      version: 1,
+      palettes: palettes.map((p) => ({
+        name: p.name,
+        swatches: p.swatches,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+export function importPalettesFromJson(
+  rawJson: string,
+  existing: readonly CustomPalette[],
+): { imported: CustomPalette[]; merged: CustomPalette[]; error: string | null } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return {
+      imported: [],
+      merged: [...existing],
+      error: 'Invalid JSON file. Choose a valid PatternPress palettes JSON file.',
+    };
+  }
+
+  let list: unknown;
+  if (Array.isArray(parsed)) {
+    list = parsed;
+  } else if (
+    parsed &&
+    typeof parsed === 'object' &&
+    Array.isArray((parsed as Record<string, unknown>).palettes)
+  ) {
+    list = (parsed as Record<string, unknown>).palettes;
+  } else {
+    return {
+      imported: [],
+      merged: [...existing],
+      error: 'Malformed palette file: expected a list of palettes.',
+    };
+  }
+
+  if ((list as unknown[]).length === 0) {
+    return {
+      imported: [],
+      merged: [...existing],
+      error: 'The imported file contains no palettes.',
+    };
+  }
+
+  const taken = new Set(existing.map((p) => p.name.toLowerCase()));
+  const imported: CustomPalette[] = [];
+
+  for (const item of list as unknown[]) {
+    const clean = sanitizeParsedPalette(item);
+    if (!clean) {
+      return {
+        imported: [],
+        merged: [...existing],
+        error:
+          'Malformed palette entry: each palette requires a name and 2–8 valid HEX colours.',
+      };
+    }
+    const dedupedName = dedupePaletteName(clean.name, taken);
+    taken.add(dedupedName.toLowerCase());
+    imported.push({
+      id: makePaletteId(),
+      name: dedupedName,
+      swatches: clean.swatches,
+    });
+  }
+
+  return {
+    imported,
+    merged: [...existing, ...imported],
+    error: null,
+  };
+}
+
+export function formatPaletteCopyAll(swatches: readonly string[]): string {
+  return swatches.map((s) => normalizeHexInput(s) ?? s.toUpperCase()).join(', ');
+}
+
+export async function copyTextWithFallback(
+  text: string,
+  clipboardApi?: { writeText: (val: string) => Promise<void> } | null,
+): Promise<boolean> {
+  const targetClipboard =
+    clipboardApi !== undefined
+      ? clipboardApi
+      : typeof navigator !== 'undefined'
+        ? navigator.clipboard
+        : null;
+
+  if (targetClipboard && typeof targetClipboard.writeText === 'function') {
+    try {
+      await targetClipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand textarea fallback (e.g. iframe blocks Clipboard API)
+    }
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.cssText =
+    'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;';
+  document.body.appendChild(textarea);
+
+  let ok = false;
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    ok =
+      typeof document.execCommand === 'function'
+        ? document.execCommand('copy')
+        : false;
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return ok;
+}
+

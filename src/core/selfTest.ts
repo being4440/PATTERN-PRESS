@@ -1,4 +1,16 @@
-import { applyColourMapToSvgInnerContent } from './colourEditor';
+import {
+  PRESET_PALETTES,
+  applyColourMapToSvgInnerContent,
+  buildLuminanceRankedColourMap,
+  copyTextWithFallback,
+  createCustomPalette,
+  duplicateCustomPalette,
+  formatPaletteCopyAll,
+  loadCustomPalettes,
+  normalizeHexInput,
+  saveCustomPalettes,
+  validatePaletteDraft,
+} from './colourEditor';
 import { exportLayoutToPDF, exportLayoutToSVG } from './exporter';
 import {
   MAX_TOTAL_PLACEMENTS,
@@ -23,7 +35,7 @@ import {
   TilePlacement,
   TileSource,
 } from './types';
-import { createDefaultConfig } from '../store/usePatternStore';
+import { createDefaultConfig, usePatternStore } from '../store/usePatternStore';
 
 function pointInPlacement(
   px: number,
@@ -963,6 +975,306 @@ export const SELF_TESTS: SelfTestCase[] = [
         actual: passed
           ? `Identical (${(pUses.match(/<use /g) ?? []).length} placements)`
           : `Mismatch (preview len=${previewSvg.length}, export len=${exportSvg.length})`,
+      };
+    },
+  },
+  {
+    id: 'pal-1-preset-expand-hex',
+    phase: 'Palettes',
+    name: 'Preset palettes contain all 7 presets with exact 6-digit uppercase HEX codes',
+    run: (): SelfTestResult => {
+      const expectedNames = [
+        'Lavender Dreams',
+        'Baby Pink',
+        'Powder Blue',
+        'Sage Green',
+        'Butter Yellow',
+        'Vintage Christmas',
+        'Pastel Rainbow',
+      ];
+      const namesOk = expectedNames.every((n) =>
+        PRESET_PALETTES.some((p) => p.name === n),
+      );
+      const hexOk = PRESET_PALETTES.every(
+        (p) =>
+          p.swatches.length >= 2 &&
+          p.swatches.every((sw) => /^#[0-9A-F]{6}$/.test(sw)),
+      );
+      const passed = namesOk && hexOk;
+      return {
+        id: 'pal-1-preset-expand-hex',
+        phase: 'Palettes',
+        name: 'Preset palettes contain all 7 presets with exact 6-digit uppercase HEX codes',
+        passed,
+        expected: '7 presets, all swatches uppercase #RRGGBB',
+        actual: `presets=${PRESET_PALETTES.length}, namesOk=${namesOk}, hexOk=${hexOk}`,
+      };
+    },
+  },
+  {
+    id: 'pal-2-copy-mock-clipboard',
+    phase: 'Palettes',
+    name: 'Copy writes uppercase #RRGGBB string to clipboard',
+    run: async (): Promise<SelfTestResult> => {
+      let captured = '';
+      const ok = await copyTextWithFallback('#D85F78', {
+        writeText: async (txt: string) => {
+          captured = txt;
+        },
+      });
+      const passed = ok && captured === '#D85F78';
+      return {
+        id: 'pal-2-copy-mock-clipboard',
+        phase: 'Palettes',
+        name: 'Copy writes uppercase #RRGGBB string to clipboard',
+        passed,
+        expected: 'Clipboard receives "#D85F78"',
+        actual: `ok=${ok}, captured="${captured}"`,
+      };
+    },
+  },
+  {
+    id: 'pal-3-copy-all',
+    phase: 'Palettes',
+    name: 'Copy all returns comma-separated HEX codes in exact palette order',
+    run: (): SelfTestResult => {
+      const preset = PRESET_PALETTES[0];
+      const formatted = formatPaletteCopyAll(preset.swatches);
+      const expected = preset.swatches.join(', ');
+      const passed = formatted === expected && formatted.split(', ').length === preset.swatches.length;
+      return {
+        id: 'pal-3-copy-all',
+        phase: 'Palettes',
+        name: 'Copy all returns comma-separated HEX codes in exact palette order',
+        passed,
+        expected,
+        actual: formatted,
+      };
+    },
+  },
+  {
+    id: 'pal-4-create-save-reload',
+    phase: 'Palettes',
+    name: 'Creating a 3-colour palette saves to localStorage and survives reload',
+    run: (): SelfTestResult => {
+      const store = new Map<string, string>();
+      const mockStorage: Storage = {
+        get length() {
+          return store.size;
+        },
+        clear: () => store.clear(),
+        key: (i: number) => Array.from(store.keys())[i] ?? null,
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      };
+      const created = createCustomPalette('My Test Trio', [
+        'd85f78',
+        '#8771bc',
+        '#abc',
+      ]);
+      const saved = saveCustomPalettes([created], mockStorage);
+      const reloaded = loadCustomPalettes(mockStorage);
+      const first = reloaded.palettes[0];
+      const passed =
+        saved.ok &&
+        !reloaded.storageBlocked &&
+        reloaded.palettes.length === 1 &&
+        first?.name === 'My Test Trio' &&
+        JSON.stringify(first?.swatches) ===
+          JSON.stringify(['#D85F78', '#8771BC', '#AABBCC']);
+      return {
+        id: 'pal-4-create-save-reload',
+        phase: 'Palettes',
+        name: 'Creating a 3-colour palette saves to localStorage and survives reload',
+        passed,
+        expected: 'Saved & reloaded My Test Trio with [#D85F78, #8771BC, #AABBCC]',
+        actual: first
+          ? `${first.name}: [${first.swatches.join(', ')}]`
+          : 'No palette loaded',
+      };
+    },
+  },
+  {
+    id: 'pal-5-hex-normalisation',
+    phase: 'Palettes',
+    name: 'HEX normalisation converts d85f78/#d85f78/#D85 and rejects xyz/#12',
+    run: (): SelfTestResult => {
+      const a = normalizeHexInput('d85f78');
+      const b = normalizeHexInput('#d85f78');
+      const c = normalizeHexInput('#D85');
+      const bad1 = normalizeHexInput('xyz');
+      const bad2 = normalizeHexInput('#12');
+      const passed =
+        a === '#D85F78' &&
+        b === '#D85F78' &&
+        c === '#DD8855' &&
+        bad1 === null &&
+        bad2 === null;
+      return {
+        id: 'pal-5-hex-normalisation',
+        phase: 'Palettes',
+        name: 'HEX normalisation converts d85f78/#d85f78/#D85 and rejects xyz/#12',
+        passed,
+        expected: 'a=#D85F78, b=#D85F78, c=#DD8855, bad1=null, bad2=null',
+        actual: `a=${a}, b=${b}, c=${c}, bad1=${bad1}, bad2=${bad2}`,
+      };
+    },
+  },
+  {
+    id: 'pal-6-validation-limits',
+    phase: 'Palettes',
+    name: 'Validation rejects < 2 colours, empty name, > 8 colours & invalid HEX',
+    run: (): SelfTestResult => {
+      const tooFew = validatePaletteDraft('Valid', ['#112233']);
+      const emptyName = validatePaletteDraft('   ', ['#112233', '#445566']);
+      const tooMany = validatePaletteDraft('Valid', [
+        '#111111',
+        '#222222',
+        '#333333',
+        '#444444',
+        '#555555',
+        '#666666',
+        '#777777',
+        '#888888',
+        '#999999',
+      ]);
+      const badHex = validatePaletteDraft('Valid', ['#112233', 'xyz']);
+      const passed =
+        !tooFew.valid &&
+        Boolean(tooFew.countError) &&
+        !emptyName.valid &&
+        Boolean(emptyName.nameError) &&
+        !tooMany.valid &&
+        Boolean(tooMany.countError) &&
+        !badHex.valid &&
+        badHex.slotErrors[1] === 'Enter a valid HEX like #D85F78';
+      return {
+        id: 'pal-6-validation-limits',
+        phase: 'Palettes',
+        name: 'Validation rejects < 2 colours, empty name, > 8 colours & invalid HEX',
+        passed,
+        expected: 'All 4 invalid cases rejected with clear errors',
+        actual: `tooFew=${!tooFew.valid}, emptyName=${!emptyName.valid}, tooMany=${!tooMany.valid}, badHex=${!badHex.valid}`,
+      };
+    },
+  },
+  {
+    id: 'pal-7-apply-immutable-source',
+    phase: 'Palettes',
+    name: 'Applying custom palette updates rendered SVG only and keeps source immutable',
+    run: (): SelfTestResult => {
+      const original = makeTestMultiColourSource();
+      const snapshot = JSON.stringify(original);
+      const custom = createCustomPalette('Muted Berry', [
+        '#2A1A2E',
+        '#9A4C6B',
+        '#F2DCE4',
+      ]);
+      const map = buildLuminanceRankedColourMap(
+        ['#D85F78', '#8771BC'],
+        custom.swatches,
+      );
+      const cfg = createDefaultConfig(original);
+      cfg.colourMap = map;
+      const layout = buildLayout(cfg, original);
+      const rendered = buildLayoutSVG(layout, original, cfg.colourMap);
+      const untouchedReplaced = applyColourMapToSvgInnerContent(
+        '<rect fill="#2E4A3D" /><path fill="#D85F78" />',
+        map,
+      );
+      const passed =
+        JSON.stringify(original) === snapshot &&
+        !rendered.includes('#D85F78') &&
+        untouchedReplaced.includes('#2E4A3D') &&
+        !untouchedReplaced.includes('#D85F78');
+      return {
+        id: 'pal-7-apply-immutable-source',
+        phase: 'Palettes',
+        name: 'Applying custom palette updates rendered SVG only and keeps source immutable',
+        passed,
+        expected: 'Source byte-identical, #D85F78 mapped, unrelated #2E4A3D preserved',
+        actual: `sourceImmutable=${JSON.stringify(original) === snapshot}, svgHasD85F78=${rendered.includes('#D85F78')}, preserved2E4A3D=${untouchedReplaced.includes('#2E4A3D')}`,
+      };
+    },
+  },
+  {
+    id: 'pal-8-crud-and-undo',
+    phase: 'Palettes',
+    name: 'Custom palette Edit, Duplicate, Delete and store Undo work properly',
+    run: (): SelfTestResult => {
+      const p1 = createCustomPalette('Spring', ['#112233', '#DDEEFF']);
+      const edited = { ...p1, name: 'Spring Edited', swatches: ['#223344', '#EEF5FF'] };
+      const dup = duplicateCustomPalette(edited, [edited]);
+      const afterDelete = [edited, dup].filter((p) => p.id !== edited.id);
+      const crudOk =
+        dup.name === 'Spring Edited copy' &&
+        afterDelete.length === 1 &&
+        afterDelete[0].id === dup.id;
+
+      const prev = usePatternStore.getState();
+      let undoOk = false;
+      try {
+        const sentinelMap = { '#A1B2C3': '#123456' };
+        usePatternStore.getState().setColourMap(sentinelMap);
+        const appliedMap = usePatternStore.getState().config.colourMap;
+        usePatternStore.getState().undo();
+        const revertedMap = usePatternStore.getState().config.colourMap;
+        undoOk =
+          appliedMap['#A1B2C3'] === '#123456' &&
+          JSON.stringify(revertedMap) === JSON.stringify(prev.config.colourMap);
+      } finally {
+        usePatternStore.setState({
+          source: prev.source,
+          config: prev.config,
+          history: prev.history,
+        });
+      }
+
+      const passed = crudOk && undoOk;
+      return {
+        id: 'pal-8-crud-and-undo',
+        phase: 'Palettes',
+        name: 'Custom palette Edit, Duplicate, Delete and store Undo work properly',
+        passed,
+        expected: 'CRUD ops succeed & Undo reverts applied colourMap',
+        actual: `crudOk=${crudOk}, undoOk=${undoOk}`,
+      };
+    },
+  },
+  {
+    id: 'pal-9-corrupt-localstorage',
+    phase: 'Palettes',
+    name: 'Corrupted or blocked localStorage does not crash and returns safely',
+    run: (): SelfTestResult => {
+      const corrupt = loadCustomPalettes({
+        getItem: () => '{bad json[',
+      });
+      const invalidShape = loadCustomPalettes({
+        getItem: () => JSON.stringify([{ name: '', swatches: ['bad'] }]),
+      });
+      const blocked = loadCustomPalettes({
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+      });
+      const passed =
+        corrupt.palettes.length === 0 &&
+        !corrupt.storageBlocked &&
+        invalidShape.palettes.length === 0 &&
+        blocked.palettes.length === 0 &&
+        blocked.storageBlocked;
+      return {
+        id: 'pal-9-corrupt-localstorage',
+        phase: 'Palettes',
+        name: 'Corrupted or blocked localStorage does not crash and returns safely',
+        passed,
+        expected: 'Corrupt JSON returns [], throwing storage sets storageBlocked=true',
+        actual: `corruptLen=${corrupt.palettes.length}, invalidLen=${invalidShape.palettes.length}, blockedFlag=${blocked.storageBlocked}`,
       };
     },
   },
