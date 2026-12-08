@@ -1,4 +1,4 @@
-import { AlertCircle, AlertTriangle, Sparkles, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Grid2x2, Palette, Sparkles, X } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SeamlessCheckModal } from './components/SeamlessCheckModal';
@@ -6,6 +6,7 @@ import { SelfTestDrawer } from './components/SelfTestDrawer';
 import { Sidebar } from './components/Sidebar';
 import { TileExtractorModal } from './components/TileExtractorModal';
 import { TopBar } from './components/TopBar';
+import { CustomColourPaperWorkspace } from './modules/customPaper/CustomColourPaperWorkspace';
 import {
   PngDpi,
   exportLayoutToPDF,
@@ -246,7 +247,7 @@ function PatternPressWorkspace() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-cream text-ink">
+    <div className="flex-1 min-h-0 w-full overflow-hidden flex flex-col bg-cream text-ink">
       <TopBar
         canUndo={canUndo}
         canReset={canReset}
@@ -441,10 +442,99 @@ function PatternPressWorkspace() {
   );
 }
 
+type AppModuleTab = 'repeater' | 'custom-paper';
+
+const TAB_STORAGE_KEY = 'patternpress.activeTab';
+
+function readInitialTab(): AppModuleTab {
+  try {
+    const saved = window.sessionStorage.getItem(TAB_STORAGE_KEY);
+    if (saved === 'custom-paper' || saved === 'repeater') {
+      return saved;
+    }
+  } catch {
+    // sessionStorage unavailable
+  }
+  return 'repeater';
+}
+
+function AppShell() {
+  const [activeTab, setActiveTab] = useState<AppModuleTab>(readInitialTab);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // sessionStorage unavailable
+    }
+  }, [activeTab]);
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-cream text-ink">
+      <nav
+        aria-label="PatternPress Modules"
+        className="h-11 shrink-0 bg-linen/80 border-b border-border-soft px-3 lg:px-5 flex items-center justify-between gap-3"
+      >
+        <div
+          role="tablist"
+          aria-label="Workspace mode"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-paper/80 border border-border-soft shadow-2xs"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'repeater'}
+            onClick={() => setActiveTab('repeater')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-lavender ${
+              activeTab === 'repeater'
+                ? 'bg-lavender-soft text-lavender-deep shadow-2xs'
+                : 'text-ink-muted hover:text-ink hover:bg-cream/80'
+            }`}
+          >
+            <Grid2x2 className="w-3.5 h-3.5" />
+            Pattern Repeater
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'custom-paper'}
+            onClick={() => setActiveTab('custom-paper')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-lavender ${
+              activeTab === 'custom-paper'
+                ? 'bg-rose-soft text-rose-deep shadow-2xs'
+                : 'text-ink-muted hover:text-ink hover:bg-cream/80'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5" />
+            Custom Colour Paper
+          </button>
+        </div>
+      </nav>
+
+      <div
+        role="tabpanel"
+        aria-hidden={activeTab !== 'repeater'}
+        className={activeTab === 'repeater' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}
+      >
+        <PatternPressWorkspace />
+      </div>
+
+      <div
+        role="tabpanel"
+        aria-hidden={activeTab !== 'custom-paper'}
+        className={activeTab === 'custom-paper' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}
+      >
+        <CustomColourPaperWorkspace />
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
-      <PatternPressWorkspace />
+      <AppShell />
     </ErrorBoundary>
   );
 }

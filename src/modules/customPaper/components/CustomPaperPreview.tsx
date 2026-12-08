@@ -1,0 +1,218 @@
+import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  PointerEvent,
+  WheelEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { A4_PORTRAIT_PAGE, buildPaperSVG } from '../paperSvg';
+import { PaperConfig } from '../types';
+
+interface CustomPaperPreviewProps {
+  config: PaperConfig;
+}
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 5;
+
+function clampZoom(z: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
+}
+
+export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [boxSize, setBoxSize] = useState({ width: 420, height: 594 });
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+  } | null>(null);
+
+  // requestAnimationFrame-throttled SVG generation for smooth live picker/slider dragging
+  const [renderedSvg, setRenderedSvg] = useState(() =>
+    buildPaperSVG(config, A4_PORTRAIT_PAGE),
+  );
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+    }
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      setRenderedSvg(buildPaperSVG(config, A4_PORTRAIT_PAGE));
+    });
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [config]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      setBoxSize({
+        width: Math.max(160, rect.width - 56),
+        height: Math.max(200, rect.height - 88),
+      });
+    };
+
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  const aspect = A4_PORTRAIT_PAGE.widthMm / A4_PORTRAIT_PAGE.heightMm;
+  let baseWidthPx = boxSize.width;
+  let baseHeightPx = baseWidthPx / aspect;
+  if (baseHeightPx > boxSize.height) {
+    baseHeightPx = boxSize.height;
+    baseWidthPx = baseHeightPx * aspect;
+  }
+
+  const sheetWidthPx = baseWidthPx * zoom;
+  const sheetHeightPx = baseHeightPx * zoom;
+
+  const responsiveSvg = useMemo(
+    () =>
+      renderedSvg.replace(
+        /<svg([^>]*)>/,
+        '<svg$1 style="width:100%;height:100%;display:block;">',
+      ),
+    [renderedSvg],
+  );
+
+  const handleFit = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setZoom((prev) => clampZoom(prev * factor));
+    }
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: pan.x,
+      origPanY: pan.y,
+    };
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || !drag.active) return;
+    setPan({
+      x: drag.origPanX + (e.clientX - drag.startX),
+      y: drag.origPanY + (e.clientY - drag.startY),
+    });
+  };
+
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.active) {
+      dragRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  return (
+    <div className="flex-1 min-w-0 h-full flex flex-col bg-linen/50 overflow-hidden relative">
+      {/* Zoom Toolbar */}
+      <div className="h-10 shrink-0 px-4 border-b border-border-soft bg-paper/70 flex items-center justify-between gap-2">
+        <span className="text-[11px] font-mono tabular-nums text-ink-muted">
+          {A4_PORTRAIT_PAGE.label}
+        </span>
+
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clampZoom(z / 1.2))}
+            aria-label="Zoom out"
+            title="Zoom out"
+            className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink-muted hover:text-ink transition-colors"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="min-w-[3.2rem] text-center text-[11px] font-mono tabular-nums text-ink">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clampZoom(z * 1.2))}
+            aria-label="Zoom in"
+            title="Zoom in"
+            className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink-muted hover:text-ink transition-colors"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFit}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border-soft bg-paper hover:bg-lavender-soft text-[11px] font-medium text-ink hover:text-lavender-deep transition-colors ml-1"
+            title="Fit A4 sheet and reset pan"
+          >
+            <Maximize2 className="w-3 h-3" />
+            Fit
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive A4 Canvas */}
+      <div
+        ref={containerRef}
+        onWheel={handleWheel}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="flex-1 min-h-0 overflow-hidden flex items-center justify-center p-6 select-none cursor-grab active:cursor-grabbing"
+      >
+        <div
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px)`,
+          }}
+          className="flex flex-col items-center gap-3"
+        >
+          <div
+            style={{
+              width: `${Math.round(sheetWidthPx)}px`,
+              height: `${Math.round(sheetHeightPx)}px`,
+            }}
+            className="bg-paper rounded-[2px] shadow-[0_14px_38px_-10px_rgba(38,32,39,0.22)] ring-1 ring-ink/15 overflow-hidden shrink-0"
+            dangerouslySetInnerHTML={{ __html: responsiveSvg }}
+          />
+
+          <div className="px-3 py-1 rounded-full bg-paper/90 border border-border-soft text-[11px] font-mono tabular-nums text-ink-muted shadow-xs">
+            {A4_PORTRAIT_PAGE.label}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
