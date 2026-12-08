@@ -1,3 +1,10 @@
+import {
+  DisplayUnit,
+  PageSpec,
+  PaperOrientation,
+  PaperSizeId,
+} from '../lib/paperSizes';
+
 export type SourceKind = 'svg' | 'raster';
 
 export interface ViewBox {
@@ -40,8 +47,8 @@ export interface TileSource {
   readonly securityReport?: SecuritySanitizeReport;
 }
 
-export type PaperPresetId = 'a4' | 'a5' | 'letter' | 'custom';
-export type PaperOrientation = 'portrait' | 'landscape';
+export type PaperPresetId = PaperSizeId;
+export type { DisplayUnit, PageSpec, PaperOrientation };
 
 export interface PaperPreset {
   id: PaperPresetId;
@@ -50,6 +57,7 @@ export interface PaperPreset {
   widthMm: number;
   heightMm: number;
   allowOrientation: boolean;
+  isSquare: boolean;
 }
 
 export interface PaperConfig {
@@ -60,13 +68,17 @@ export interface PaperConfig {
   marginMm: number;
   fullBleed: boolean;
   backgroundColor: string;
+  displayUnit?: DisplayUnit;
+  lockSquare?: boolean;
 }
 
 export type TileSizePreset =
+  | 'xs10'
   | 'tiny'
   | 'small'
   | 'medium'
   | 'large'
+  | 'xl80'
   | '75'
   | '100'
   | '125'

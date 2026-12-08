@@ -21,9 +21,11 @@ interface PatternGalleryProps {
 }
 
 const THUMB_PAGE: PageSpec = {
+  id: 'custom',
   widthMm: 96,
   heightMm: 68,
   orientation: 'portrait',
+  isSquare: false,
   label: 'thumb',
 };
 

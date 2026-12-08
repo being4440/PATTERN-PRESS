@@ -1,3 +1,4 @@
+import { getMaxMotifOrTileSizeMm, getShorterSideMm } from '../../../lib/paperSizes';
 import { normalizeHexStrict } from '../colourUtils';
 import {
   ControlSchemaItem,
@@ -105,8 +106,10 @@ export const linesGenerator: PatternGenerator<LinesSettings> = {
   controlsSchema: linesControlsSchema,
   generate(settings: LinesSettings, page: PageSpec): SVGFragment {
     const colour = normalizeHexStrict(settings.colour) ?? '#8771BC';
-    const thickness = round4(Math.max(0.1, Math.min(10, settings.thicknessMm)));
-    const spacing = round4(Math.max(1, Math.min(60, settings.spacingMm)));
+    const maxThickness = Math.max(0.5, Math.min(10, getShorterSideMm(page) * 0.2));
+    const maxSpacing = Math.max(1, getMaxMotifOrTileSizeMm(page));
+    const thickness = round4(Math.max(0.1, Math.min(maxThickness, settings.thicknessMm)));
+    const spacing = round4(Math.max(1, Math.min(maxSpacing, settings.spacingMm)));
     const angleDeg = round4(resolveEffectiveLinesAngle(settings));
 
     const cx = round4(page.widthMm / 2);
@@ -120,7 +123,7 @@ export const linesGenerator: PatternGenerator<LinesSettings> = {
     // Circumscribed half-diagonal of page so every line spans past all 4 corners
     const halfLen = round4(Math.hypot(page.widthMm, page.heightMm) / 2 + thickness);
 
-    const kMax = Math.min(1000, Math.ceil(maxPerp / spacing));
+    const kMax = Math.min(4000, Math.ceil(maxPerp / spacing));
     const lineNodes: string[] = [];
 
     for (let k = -kMax; k <= kMax; k += 1) {

@@ -1,7 +1,8 @@
 import { AlertTriangle, CheckCircle2, X, XCircle } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
+import { formatDimensions } from '../../../lib/paperSizes';
 import { getMotifPlacementForConfig } from '../generators';
-import { A4_PORTRAIT_PAGE, buildPaperSVG } from '../paperSvg';
+import { buildPaperSVG, resolveCustomPaperPage } from '../paperSvg';
 import { PaperConfig } from '../types';
 
 interface CheckRepeatModalProps {
@@ -32,19 +33,25 @@ export function CheckRepeatModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const page = useMemo(() => resolveCustomPaperPage(config), [config]);
+  const displayUnit = config.paper?.displayUnit ?? 'mm';
+
   const sheetSvg = useMemo(
-    () => buildPaperSVG(config, A4_PORTRAIT_PAGE),
-    [config],
+    () => buildPaperSVG(config, page),
+    [config, page],
   );
 
   const placementInfo = useMemo(
-    () => getMotifPlacementForConfig(config, A4_PORTRAIT_PAGE),
-    [config],
+    () => getMotifPlacementForConfig(config, page),
+    [config, page],
   );
 
   if (!open) return null;
 
-  // Build 3x3 tiled mosaic SVG (630 x 891 mm viewBox) from the same sheet output
+  const w = page.widthMm;
+  const h = page.heightMm;
+
+  // Build 3x3 tiled mosaic SVG (3w x 3h mm viewBox) from the same sheet output
   const innerMatch = sheetSvg.match(/<svg[^>]*>([\s\S]*)<\/svg>/);
   const rawInner = innerMatch ? innerMatch[1] : '';
   const defsMatch = rawInner.match(/<defs>([\s\S]*?)<\/defs>/);
@@ -54,26 +61,27 @@ export function CheckRepeatModal({
   const mosaicCells: string[] = [];
   for (let r = 0; r < 3; r += 1) {
     for (let c = 0; c < 3; c += 1) {
-      const tx = c * A4_PORTRAIT_PAGE.widthMm;
-      const ty = r * A4_PORTRAIT_PAGE.heightMm;
-      mosaicCells.push(
-        `<g transform="translate(${tx} ${ty})">${innerBody}</g>`,
-      );
+      const tx = c * w;
+      const ty = r * h;
+      mosaicCells.push(`<g transform="translate(${tx} ${ty})">${innerBody}</g>`);
     }
   }
-  const mosaicSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${A4_PORTRAIT_PAGE.widthMm * 3} ${A4_PORTRAIT_PAGE.heightMm * 3}" style="width:100%;height:100%;display:block;">
+  const strokeW = Math.max(0.5, Math.min(w, h) * 0.009);
+  const dash = `${strokeW * 4} ${strokeW * 3}`;
+  const mosaicSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w * 3} ${h * 3}" style="width:100%;height:100%;display:block;">
     ${sharedDefs}
     ${mosaicCells.join('\n')}
-    <g stroke="#8771BC" stroke-width="2" stroke-dasharray="8 6" fill="none" opacity="0.65">
-      <line x1="210" y1="0" x2="210" y2="891" />
-      <line x1="420" y1="0" x2="420" y2="891" />
-      <line x1="0" y1="297" x2="630" y2="297" />
-      <line x1="0" y1="594" x2="630" y2="594" />
+    <g stroke="#8771BC" stroke-width="${strokeW}" stroke-dasharray="${dash}" fill="none" opacity="0.65">
+      <line x1="${w}" y1="0" x2="${w}" y2="${h * 3}" />
+      <line x1="${w * 2}" y1="0" x2="${w * 2}" y2="${h * 3}" />
+      <line x1="0" y1="${h}" x2="${w * 3}" y2="${h}" />
+      <line x1="0" y1="${h * 2}" x2="${w * 3}" y2="${h * 2}" />
     </g>
   </svg>`;
 
   const report = placementInfo?.validation ?? null;
   const placement = placementInfo?.placement ?? null;
+  const sheetDims = formatDimensions(w, h, displayUnit);
 
   return (
     <div
@@ -89,7 +97,7 @@ export function CheckRepeatModal({
               Check Repeat — 3 × 3 Sheet Mosaic
             </h2>
             <p className="text-xs text-ink-muted mt-0.5">
-              Inspect margins, spacing uniformity, and motif completeness across tiled sheets
+              Inspect margins, spacing uniformity, and motif completeness across tiled {page.label} sheets
             </p>
           </div>
           <button
@@ -109,11 +117,12 @@ export function CheckRepeatModal({
               3 × 3 Page Preview Mosaic
             </div>
             <div
-              className="w-full aspect-[210/297] rounded-xl border border-border-soft bg-cream/60 overflow-hidden shadow-inner"
+              style={{ aspectRatio: `${w} / ${h}` }}
+              className="w-full max-h-[340px] mx-auto rounded-xl border border-border-soft bg-cream/60 overflow-hidden shadow-inner"
               dangerouslySetInnerHTML={{ __html: mosaicSvg }}
             />
             <p className="text-[11px] text-ink-muted">
-              Dashed lavender lines show A4 sheet boundaries (210 × 297 mm each).
+              Dashed lavender lines show {page.label} sheet boundaries ({sheetDims} each).
             </p>
           </div>
 
@@ -158,7 +167,7 @@ export function CheckRepeatModal({
               </div>
             ) : (
               <div className="rounded-xl border border-border-soft bg-cream/50 p-3.5 text-xs text-ink-muted">
-                Full-bleed continuous pattern (Lines / Checks) fills the entire 210 × 297 mm sheet edge-to-edge.
+                Full-bleed continuous pattern (Lines / Checks) fills the entire {sheetDims} sheet edge-to-edge.
               </div>
             )}
 

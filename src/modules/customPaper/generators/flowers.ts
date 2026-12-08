@@ -1,3 +1,4 @@
+import { getMaxMotifOrTileSizeMm } from '../../../lib/paperSizes';
 import { normalizeHexStrict, shadeHex, tintHex } from '../colourUtils';
 import { PlaceMotifsResult, placeMotifs } from '../placementEngine';
 import {
@@ -72,7 +73,8 @@ export function computeFlowersPlacement(
   settings: FlowersSettings,
   page: PageSpec,
 ): PlaceMotifsResult {
-  const size = Math.max(6, Math.min(60, settings.sizeMm));
+  const maxSize = Math.max(6, getMaxMotifOrTileSizeMm(page));
+  const size = Math.max(6, Math.min(maxSize, settings.sizeMm));
   return placeMotifs({
     page,
     motifWidthMm: size,

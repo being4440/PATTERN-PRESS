@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { analyzeTileMotifsSync } from '../core/motifGuard';
+import { formatMm, resolveActivePaperSpec } from '../core/paper';
 import {
   computeUniformTileDimensions,
   resolveActiveTileSource,
@@ -15,6 +16,12 @@ import {
   TileConfig,
   TileSource,
 } from '../core/types';
+import {
+  PrintLayoutMode,
+  clampSizeToPaperLimit,
+  computeMultiUpA4Plan,
+  getShorterSideMm,
+} from '../lib/paperSizes';
 
 export function createDefaultConfig(source: TileSource | null = null): PatternConfig {
   const { widthMm, heightMm } = computeUniformTileDimensions(35, source);
@@ -27,6 +34,8 @@ export function createDefaultConfig(source: TileSource | null = null): PatternCo
       marginMm: 0,
       fullBleed: true,
       backgroundColor: '#FFFFFF',
+      displayUnit: 'mm',
+      lockSquare: false,
     },
     tile: {
       sizePreset: 'medium',
@@ -91,6 +100,9 @@ function cloneConfig(cfg: PatternConfig): PatternConfig {
 const MAX_HISTORY = 50;
 
 interface PatternStoreActions {
+  sizeNotice: string | null;
+  cropMarks: boolean;
+  printLayoutMode: PrintLayoutMode;
   setSource: (source: TileSource | null) => void;
   updatePaper: (patch: Partial<PaperConfig>, recordHistory?: boolean) => void;
   updateTile: (patch: Partial<TileConfig>, recordHistory?: boolean) => void;
@@ -113,6 +125,9 @@ interface PatternStoreActions {
   setIncludeGuidesInExport: (include: boolean) => void;
   setShowRepeatBoundaries: (show: boolean) => void;
   setShowCuttingGuides: (show: boolean) => void;
+  setCropMarks: (enabled: boolean) => void;
+  setPrintLayoutMode: (mode: PrintLayoutMode) => void;
+  dismissSizeNotice: () => void;
   undo: () => void;
   resetAll: () => void;
 }
@@ -125,6 +140,9 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
   history: [],
   showRepeatBoundaries: false,
   showCuttingGuides: true,
+  sizeNotice: null,
+  cropMarks: false,
+  printLayoutMode: 'exact',
 
   setSource: (source) => {
     const current = get().config;
@@ -157,17 +175,50 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
         colourMap: {},
       },
       history: [],
+      sizeNotice: null,
     });
   },
 
   updatePaper: (patch, recordHistory = true) => {
-    const { config, history } = get();
+    const { config, history, source, printLayoutMode } = get();
+    const nextPaper: PaperConfig = { ...config.paper, ...patch };
+    const nextSpec = resolveActivePaperSpec(nextPaper);
     const nextConfig: PatternConfig = {
       ...cloneConfig(config),
-      paper: { ...config.paper, ...patch },
+      paper: nextPaper,
     };
+
+    const isSizeOrPresetChange =
+      patch.preset !== undefined ||
+      patch.widthMm !== undefined ||
+      patch.heightMm !== undefined;
+
+    let nextNotice: string | null = get().sizeNotice;
+    if (isSizeOrPresetChange) {
+      nextNotice = null;
+      const clampRes = clampSizeToPaperLimit(config.tile.widthMm, nextSpec);
+      if (clampRes.clamped) {
+        const activeTile = resolveActiveTileSource(source, config.patternSource);
+        const dims = computeUniformTileDimensions(clampRes.valueMm, activeTile);
+        nextConfig.tile = {
+          ...nextConfig.tile,
+          sizePreset: 'custom',
+          widthMm: dims.widthMm,
+          heightMm: dims.heightMm,
+        };
+        const shorter = getShorterSideMm(nextSpec);
+        nextNotice = `Tile reduced ${formatMm(config.tile.widthMm)} → ${formatMm(dims.widthMm)} mm to fit a ${formatMm(shorter)} mm sheet`;
+      }
+    }
+
+    const multiUp = computeMultiUpA4Plan(nextSpec);
+    const nextPrintMode = multiUp.eligible ? printLayoutMode : 'exact';
+
+    // Pure display-unit / lockSquare UI toggle shouldn't pollute undo history if caller sets recordHistory=false
     set({
       config: nextConfig,
+      sizeNotice: nextNotice,
+      printLayoutMode: nextPrintMode,
       history: recordHistory
         ? [...history.slice(-(MAX_HISTORY - 1)), cloneConfig(config)]
         : history,
@@ -182,6 +233,7 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
     };
     set({
       config: nextConfig,
+      sizeNotice: null,
       history: recordHistory
         ? [...history.slice(-(MAX_HISTORY - 1)), cloneConfig(config)]
         : history,
@@ -378,6 +430,9 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
 
   setShowRepeatBoundaries: (show) => set({ showRepeatBoundaries: show }),
   setShowCuttingGuides: (show) => set({ showCuttingGuides: show }),
+  setCropMarks: (cropMarks) => set({ cropMarks }),
+  setPrintLayoutMode: (printLayoutMode) => set({ printLayoutMode }),
+  dismissSizeNotice: () => set({ sizeNotice: null }),
 
   undo: () => {
     const { history } = get();
@@ -385,6 +440,7 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
     const previous = history[history.length - 1];
     set({
       config: cloneConfig(previous),
+      sizeNotice: null,
       history: history.slice(0, -1),
     });
   },
@@ -397,6 +453,9 @@ export const usePatternStore = create<PatternStore>((set, get) => ({
       history: [...history.slice(-(MAX_HISTORY - 1)), cloneConfig(config)],
       showRepeatBoundaries: false,
       showCuttingGuides: true,
+      sizeNotice: null,
+      cropMarks: false,
+      printLayoutMode: 'exact',
     });
   },
 }));

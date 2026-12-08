@@ -1,3 +1,4 @@
+import { getMaxMotifOrTileSizeMm } from '../../../lib/paperSizes';
 import { normalizeHexStrict } from '../colourUtils';
 import { PlaceMotifsResult, placeMotifs } from '../placementEngine';
 import {
@@ -70,7 +71,8 @@ export function computeGeometricPlacement(
   pivotOffsetXMm: number;
   pivotOffsetYMm: number;
 } {
-  const size = Math.max(3, Math.min(60, settings.sizeMm));
+  const maxSize = Math.max(3, getMaxMotifOrTileSizeMm(page));
+  const size = Math.max(3, Math.min(maxSize, settings.sizeMm));
   const rot = settings.rotationDeg ?? 0;
 
   if (settings.shape === 'circle') {

@@ -1,15 +1,27 @@
 import { jsPDF } from 'jspdf';
 import 'svg2pdf.js';
+import {
+  PDF_CROP_MARGIN_MM,
+  PrintLayoutMode,
+  addCropMarksToSvg,
+  buildMultiUpA4SVG,
+  computeMultiUpA4Plan,
+  computeSafePngExportPlan,
+  round4Mm,
+} from '../lib/paperSizes';
 import { buildLayoutSVG } from './layoutEngine';
-import { formatMm, mmToPt, mmToPx } from './paper';
+import { formatMm, mmToPt, resolveActivePaperSpec } from './paper';
 import { LayoutModel, PatternConfig, TileSource } from './types';
 
 export const EXPORTS_ENABLED = true;
 
 export type PngDpi = 150 | 300 | 600;
 
-const MAX_CANVAS_DIM = 8192;
-const MAX_CANVAS_PIXELS = 48_000_000;
+export interface PatternExportOptions {
+  cropMarks?: boolean;
+  printLayoutMode?: PrintLayoutMode;
+  date?: Date;
+}
 
 export interface ExportResult {
   blob: Blob;
@@ -20,6 +32,7 @@ export interface ExportResult {
     heightPx?: number;
     pageWidthPt?: number;
     pageHeightPt?: number;
+    effectiveDpi?: PngDpi;
   };
 }
 
@@ -58,15 +71,23 @@ export function getLowDpiWarning(
   return `Low resolution warning: raster source is ~${Math.round(dpi)} DPI at ${formatMm(tileW)} mm tile width (150+ DPI recommended for print).`;
 }
 
-function buildExportFilename(
-  source: TileSource | null,
+export function formatPatternDateStamp(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
+}
+
+export function buildPatternExportFilename(
+  paperId: string,
   ext: 'svg' | 'pdf' | 'png',
-  dpi?: PngDpi,
+  options?: { dpi?: PngDpi; suffix?: string; date?: Date },
 ): string {
-  const base = source?.filename
-    ? source.filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-')
-    : 'patternpress-sheet';
-  return dpi ? `${base}-${dpi}dpi.${ext}` : `${base}-sheet.${ext}`;
+  const cleanPaper = paperId.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const stamp = formatPatternDateStamp(options?.date);
+  const suffix = options?.suffix ? `-${options.suffix}` : '';
+  const dpiPart = options?.dpi ? `-${options.dpi}dpi` : '';
+  return `pattern-${cleanPaper}${suffix}-${stamp}${dpiPart}.${ext}`;
 }
 
 export function buildExportSVGString(
@@ -80,20 +101,93 @@ export function buildExportSVGString(
   });
 }
 
+function resolvePatternExportDoc(
+  layoutModel: LayoutModel,
+  source: TileSource | null,
+  config: PatternConfig,
+  options: PatternExportOptions = {},
+) {
+  const baseSpec = resolveActivePaperSpec(config.paper);
+  const singleSvg = buildExportSVGString(layoutModel, source, config);
+  const multiUp =
+    options.printLayoutMode === 'multi-up-a4'
+      ? computeMultiUpA4Plan(baseSpec)
+      : null;
+
+  if (multiUp?.eligible) {
+    return {
+      baseSpec,
+      exportSpec: {
+        ...baseSpec,
+        id: 'a4' as const,
+        label: `A4 (${multiUp.summaryText})`,
+        widthMm: 210,
+        heightMm: 297,
+        orientation: 'portrait' as const,
+        isSquare: false,
+      },
+      svgString: buildMultiUpA4SVG(singleSvg, baseSpec, multiUp),
+      isMultiUp: true,
+      addCrop: false,
+      singleSvg,
+    };
+  }
+
+  if (options.cropMarks) {
+    const totalW = round4Mm(layoutModel.pageWidthMm + PDF_CROP_MARGIN_MM * 2);
+    const totalH = round4Mm(layoutModel.pageHeightMm + PDF_CROP_MARGIN_MM * 2);
+    return {
+      baseSpec,
+      exportSpec: {
+        ...baseSpec,
+        widthMm: totalW,
+        heightMm: totalH,
+        orientation: totalW > totalH ? ('landscape' as const) : ('portrait' as const),
+      },
+      svgString: addCropMarksToSvg(
+        singleSvg,
+        layoutModel.pageWidthMm,
+        layoutModel.pageHeightMm,
+        PDF_CROP_MARGIN_MM,
+      ),
+      isMultiUp: false,
+      addCrop: true,
+      singleSvg,
+    };
+  }
+
+  return {
+    baseSpec,
+    exportSpec: baseSpec,
+    svgString: singleSvg,
+    isMultiUp: false,
+    addCrop: false,
+    singleSvg,
+  };
+}
+
 export function exportLayoutToSVG(
   layoutModel: LayoutModel,
   source: TileSource | null,
   config: PatternConfig,
+  options: PatternExportOptions = {},
 ): ExportResult {
-  const svgString = buildExportSVGString(layoutModel, source, config);
+  const doc = resolvePatternExportDoc(layoutModel, source, config, options);
   const warnings: string[] = [];
   const lowDpi = getLowDpiWarning(layoutModel, source);
   if (lowDpi) warnings.push(lowDpi);
 
   return {
-    blob: new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }),
-    filename: buildExportFilename(source, 'svg'),
+    blob: new Blob([doc.svgString], { type: 'image/svg+xml;charset=utf-8' }),
+    filename: buildPatternExportFilename(doc.baseSpec.id, 'svg', {
+      date: options.date,
+      suffix: doc.isMultiUp ? 'a4-multiup' : undefined,
+    }),
     warnings,
+    meta: {
+      pageWidthPt: Number(mmToPt(doc.exportSpec.widthMm).toFixed(2)),
+      pageHeightPt: Number(mmToPt(doc.exportSpec.heightMm).toFixed(2)),
+    },
   };
 }
 
@@ -101,11 +195,13 @@ export async function exportLayoutToPDF(
   layoutModel: LayoutModel,
   source: TileSource | null,
   config: PatternConfig,
+  options: PatternExportOptions = {},
 ): Promise<ExportResult> {
-  const svgString = buildExportSVGString(layoutModel, source, config);
+  const docSpec = resolvePatternExportDoc(layoutModel, source, config, options);
   const warnings: string[] = [];
 
-  const unvectorisable = scanUnvectorisableFeatures(svgString);
+  const svgForPdf = docSpec.isMultiUp ? docSpec.svgString : docSpec.singleSvg;
+  const unvectorisable = scanUnvectorisableFeatures(svgForPdf);
   if (unvectorisable.length > 0) {
     warnings.push(
       `PDF vector export warning — these SVG features may not vectorise cleanly: ${unvectorisable.join(', ')}.`,
@@ -114,18 +210,21 @@ export async function exportLayoutToPDF(
   const lowDpi = getLowDpiWarning(layoutModel, source);
   if (lowDpi) warnings.push(lowDpi);
 
-  const ptW = Number(mmToPt(layoutModel.pageWidthMm).toFixed(2));
-  const ptH = Number(mmToPt(layoutModel.pageHeightMm).toFixed(2));
+  const cropPad = docSpec.addCrop ? PDF_CROP_MARGIN_MM : 0;
+  const targetW = docSpec.isMultiUp ? 210 : layoutModel.pageWidthMm;
+  const targetH = docSpec.isMultiUp ? 297 : layoutModel.pageHeightMm;
+  const pdfW = round4Mm(targetW + cropPad * 2);
+  const pdfH = round4Mm(targetH + cropPad * 2);
 
   const pdf = new jsPDF({
-    orientation: ptW > ptH ? 'landscape' : 'portrait',
-    unit: 'pt',
-    format: [ptW, ptH],
+    orientation: pdfW > pdfH ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: [pdfW, pdfH],
     compress: true,
   });
 
   const parser = new DOMParser();
-  const doc = parser.parseFromString(svgString, 'image/svg+xml');
+  const doc = parser.parseFromString(svgForPdf, 'image/svg+xml');
   const svgEl = doc.documentElement as unknown as SVGSVGElement;
   if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') {
     throw new Error('Failed to parse generated layout SVG for PDF export.');
@@ -140,10 +239,10 @@ export async function exportLayoutToPDF(
 
   try {
     await pdf.svg(svgEl, {
-      x: 0,
-      y: 0,
-      width: ptW,
-      height: ptH,
+      x: cropPad,
+      y: cropPad,
+      width: targetW,
+      height: targetH,
     });
   } finally {
     if (host.parentNode) {
@@ -151,13 +250,35 @@ export async function exportLayoutToPDF(
     }
   }
 
+  if (docSpec.addCrop) {
+    const x1 = cropPad;
+    const y1 = cropPad;
+    const x2 = round4Mm(cropPad + targetW);
+    const y2 = round4Mm(cropPad + targetH);
+    const gap = 1.5;
+    const len = cropPad - 2.5;
+    pdf.setDrawColor(38, 32, 39);
+    pdf.setLineWidth(0.25);
+    pdf.line(x1 - gap - len, y1, x1 - gap, y1);
+    pdf.line(x1, y1 - gap - len, x1, y1 - gap);
+    pdf.line(x2 + gap, y1, x2 + gap + len, y1);
+    pdf.line(x2, y1 - gap - len, x2, y1 - gap);
+    pdf.line(x1 - gap - len, y2, x1 - gap, y2);
+    pdf.line(x1, y2 + gap, x1, y2 + gap + len);
+    pdf.line(x2 + gap, y2, x2 + gap + len, y2);
+    pdf.line(x2, y2 + gap, x2, y2 + gap + len);
+  }
+
   return {
     blob: pdf.output('blob'),
-    filename: buildExportFilename(source, 'pdf'),
+    filename: buildPatternExportFilename(docSpec.baseSpec.id, 'pdf', {
+      date: options.date,
+      suffix: docSpec.isMultiUp ? 'a4-multiup' : undefined,
+    }),
     warnings,
     meta: {
-      pageWidthPt: Number(pdf.internal.pageSize.getWidth().toFixed(2)),
-      pageHeightPt: Number(pdf.internal.pageSize.getHeight().toFixed(2)),
+      pageWidthPt: Number(mmToPt(pdfW).toFixed(2)),
+      pageHeightPt: Number(mmToPt(pdfH).toFixed(2)),
     },
   };
 }
@@ -167,30 +288,23 @@ export async function exportLayoutToPNG(
   source: TileSource | null,
   config: PatternConfig,
   dpi: PngDpi = 300,
+  options: PatternExportOptions = {},
 ): Promise<ExportResult> {
-  const svgString = buildExportSVGString(layoutModel, source, config);
+  const docSpec = resolvePatternExportDoc(layoutModel, source, config, options);
   const warnings: string[] = [];
 
   const lowDpi = getLowDpiWarning(layoutModel, source);
   if (lowDpi) warnings.push(lowDpi);
 
-  const rawW = Math.max(1, Math.round(mmToPx(layoutModel.pageWidthMm, dpi)));
-  const rawH = Math.max(1, Math.round(mmToPx(layoutModel.pageHeightMm, dpi)));
+  const plan = computeSafePngExportPlan(docSpec.exportSpec, dpi);
+  if (plan.notice) warnings.push(plan.notice);
 
-  const scaleDim = Math.min(1, MAX_CANVAS_DIM / rawW, MAX_CANVAS_DIM / rawH);
-  const scaleArea = Math.min(1, Math.sqrt(MAX_CANVAS_PIXELS / (rawW * rawH)));
-  const capScale = Math.min(scaleDim, scaleArea);
+  const widthPx = plan.widthPx;
+  const heightPx = plan.heightPx;
 
-  const widthPx = Math.max(1, Math.round(rawW * capScale));
-  const heightPx = Math.max(1, Math.round(rawH * capScale));
-
-  if (capScale < 1) {
-    warnings.push(
-      `Canvas size capped to ${widthPx} × ${heightPx} px (from ${rawW} × ${rawH} px) to stay within browser memory limits.`,
-    );
-  }
-
-  const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  const svgBlob = new Blob([docSpec.svgString], {
+    type: 'image/svg+xml;charset=utf-8',
+  });
   const url = URL.createObjectURL(svgBlob);
 
   try {
@@ -218,7 +332,9 @@ export async function exportLayoutToPNG(
       throw new Error('Could not allocate 2D canvas context for PNG export.');
     }
 
-    ctx.fillStyle = layoutModel.backgroundColor || '#FFFFFF';
+    ctx.fillStyle = docSpec.isMultiUp || docSpec.addCrop
+      ? '#FFFFFF'
+      : layoutModel.backgroundColor || '#FFFFFF';
     ctx.fillRect(0, 0, widthPx, heightPx);
     ctx.drawImage(img, 0, 0, widthPx, heightPx);
 
@@ -231,9 +347,13 @@ export async function exportLayoutToPNG(
 
     return {
       blob: pngBlob,
-      filename: buildExportFilename(source, 'png', dpi),
+      filename: buildPatternExportFilename(docSpec.baseSpec.id, 'png', {
+        dpi: plan.effectiveDpi,
+        date: options.date,
+        suffix: docSpec.isMultiUp ? 'a4-multiup' : undefined,
+      }),
       warnings,
-      meta: { widthPx, heightPx },
+      meta: { widthPx, heightPx, effectiveDpi: plan.effectiveDpi },
     };
   } finally {
     URL.revokeObjectURL(url);

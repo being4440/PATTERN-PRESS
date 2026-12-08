@@ -1,4 +1,4 @@
-import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { Maximize2, Ruler, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   PointerEvent,
   WheelEvent,
@@ -7,24 +7,32 @@ import {
   useRef,
   useState,
 } from 'react';
-import { A4_PORTRAIT_PAGE, buildPaperSVG } from '../paperSvg';
+import {
+  TRUE_SIZE_PX_PER_MM,
+  formatSize,
+} from '../../../lib/paperSizes';
+import { buildPaperSVG, resolveCustomPaperPage } from '../paperSvg';
 import { PaperConfig } from '../types';
 
 interface CustomPaperPreviewProps {
   config: PaperConfig;
 }
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 5;
+const MIN_PHYSICAL_ZOOM = 0.08;
+const MAX_PHYSICAL_ZOOM = 8;
 
 function clampZoom(z: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
+  return Math.min(
+    MAX_PHYSICAL_ZOOM,
+    Math.max(MIN_PHYSICAL_ZOOM, Math.round(z * 1000) / 1000),
+  );
 }
 
 export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [boxSize, setBoxSize] = useState({ width: 420, height: 594 });
-  const [zoom, setZoom] = useState(1);
+  const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');
+  const [manualScale, setManualScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{
     active: boolean;
@@ -34,9 +42,13 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
     origPanY: number;
   } | null>(null);
 
+  const page = useMemo(() => resolveCustomPaperPage(config), [config]);
+  const displayUnit = config.paper?.displayUnit ?? 'mm';
+  const pageLabel = formatSize(page, displayUnit, true);
+
   // requestAnimationFrame-throttled SVG generation for smooth live picker/slider dragging
   const [renderedSvg, setRenderedSvg] = useState(() =>
-    buildPaperSVG(config, A4_PORTRAIT_PAGE),
+    buildPaperSVG(config, page),
   );
   const rafRef = useRef<number | null>(null);
 
@@ -46,7 +58,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
     }
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = null;
-      setRenderedSvg(buildPaperSVG(config, A4_PORTRAIT_PAGE));
+      setRenderedSvg(buildPaperSVG(config, page));
     });
     return () => {
       if (rafRef.current !== null) {
@@ -54,7 +66,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
         rafRef.current = null;
       }
     };
-  }, [config]);
+  }, [config, page]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -64,7 +76,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
       const rect = el.getBoundingClientRect();
       setBoxSize({
         width: Math.max(160, rect.width - 56),
-        height: Math.max(200, rect.height - 88),
+        height: Math.max(200, rect.height - 96),
       });
     };
 
@@ -78,16 +90,25 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
     return () => window.removeEventListener('resize', update);
   }, []);
 
-  const aspect = A4_PORTRAIT_PAGE.widthMm / A4_PORTRAIT_PAGE.heightMm;
-  let baseWidthPx = boxSize.width;
-  let baseHeightPx = baseWidthPx / aspect;
-  if (baseHeightPx > boxSize.height) {
-    baseHeightPx = boxSize.height;
-    baseWidthPx = baseHeightPx * aspect;
+  const aspect = page.widthMm / page.heightMm;
+  let fitWidthPx = boxSize.width;
+  let fitHeightPx = fitWidthPx / aspect;
+  if (fitHeightPx > boxSize.height) {
+    fitHeightPx = boxSize.height;
+    fitWidthPx = fitHeightPx * aspect;
   }
 
-  const sheetWidthPx = baseWidthPx * zoom;
-  const sheetHeightPx = baseHeightPx * zoom;
+  const trueWidthPx = page.widthMm * TRUE_SIZE_PX_PER_MM;
+  const trueHeightPx = page.heightMm * TRUE_SIZE_PX_PER_MM;
+  const fitScale = trueWidthPx > 0 ? fitWidthPx / trueWidthPx : 1;
+  const effectiveScale = zoomMode === 'fit' ? fitScale : manualScale;
+
+  const sheetWidthPx =
+    zoomMode === 'fit' ? fitWidthPx : trueWidthPx * effectiveScale;
+  const sheetHeightPx =
+    zoomMode === 'fit' ? fitHeightPx : trueHeightPx * effectiveScale;
+  const zoomPct = Math.round(effectiveScale * 100);
+  const isTrueSize = zoomMode === 'manual' && Math.abs(effectiveScale - 1) < 0.005;
 
   const responsiveSvg = useMemo(
     () =>
@@ -99,15 +120,29 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
   );
 
   const handleFit = () => {
-    setZoom(1);
+    setZoomMode('fit');
     setPan({ x: 0, y: 0 });
+  };
+
+  const handleTrueSize = () => {
+    setZoomMode('manual');
+    setManualScale(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const adjustZoomBy = (factor: number) => {
+    setZoomMode('manual');
+    setManualScale((prev) => {
+      const base = zoomMode === 'fit' ? fitScale : prev;
+      return clampZoom(base * factor);
+    });
   };
 
   const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      setZoom((prev) => clampZoom(prev * factor));
+      adjustZoomBy(factor);
     }
   };
 
@@ -145,14 +180,14 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
     <div className="flex-1 min-w-0 h-full flex flex-col bg-linen/50 overflow-hidden relative">
       {/* Zoom Toolbar */}
       <div className="h-10 shrink-0 px-4 border-b border-border-soft bg-paper/70 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-mono tabular-nums text-ink-muted">
-          {A4_PORTRAIT_PAGE.label}
+        <span className="text-[11px] font-mono tabular-nums text-ink-muted truncate">
+          {pageLabel}
         </span>
 
-        <div className="inline-flex items-center gap-1">
+        <div className="inline-flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => clampZoom(z / 1.2))}
+            onClick={() => adjustZoomBy(1 / 1.2)}
             aria-label="Zoom out"
             title="Zoom out"
             className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink-muted hover:text-ink transition-colors"
@@ -160,11 +195,11 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
           <span className="min-w-[3.2rem] text-center text-[11px] font-mono tabular-nums text-ink">
-            {Math.round(zoom * 100)}%
+            {zoomPct}%
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => clampZoom(z * 1.2))}
+            onClick={() => adjustZoomBy(1.2)}
             aria-label="Zoom in"
             title="Zoom in"
             className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink-muted hover:text-ink transition-colors"
@@ -173,9 +208,26 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
           </button>
           <button
             type="button"
+            onClick={handleTrueSize}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ml-1 whitespace-nowrap ${
+              isTrueSize
+                ? 'bg-lavender-soft border-lavender text-lavender-deep'
+                : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
+            }`}
+            title="100% physical scale (1 mm = 96 / 25.4 CSS px)"
+          >
+            <Ruler className="w-3 h-3" />
+            True size
+          </button>
+          <button
+            type="button"
             onClick={handleFit}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border-soft bg-paper hover:bg-lavender-soft text-[11px] font-medium text-ink hover:text-lavender-deep transition-colors ml-1"
-            title="Fit A4 sheet and reset pan"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+              zoomMode === 'fit'
+                ? 'bg-lavender-soft border-lavender text-lavender-deep'
+                : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
+            }`}
+            title={`Fit ${page.label} sheet and reset pan`}
           >
             <Maximize2 className="w-3 h-3" />
             Fit
@@ -183,7 +235,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
         </div>
       </div>
 
-      {/* Interactive A4 Canvas */}
+      {/* Interactive Paper Canvas */}
       <div
         ref={containerRef}
         onWheel={handleWheel}
@@ -209,7 +261,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
           />
 
           <div className="px-3 py-1 rounded-full bg-paper/90 border border-border-soft text-[11px] font-mono tabular-nums text-ink-muted shadow-xs">
-            {A4_PORTRAIT_PAGE.label}
+            {pageLabel}
           </div>
         </div>
       </div>

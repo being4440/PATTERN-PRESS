@@ -1,3 +1,12 @@
+import {
+  DisplayUnit,
+  PageSpec,
+  PaperOrientation,
+  PaperSizeId,
+} from '../../lib/paperSizes';
+
+export type { DisplayUnit, PageSpec, PaperOrientation, PaperSizeId };
+
 export type PatternCategory =
   | 'none'
   | 'celestial'
@@ -19,11 +28,13 @@ export type MotifPackCategory =
   | 'stationeryLove'
   | 'geometricDecorative';
 
-export interface PageSpec {
-  widthMm: number;
-  heightMm: number;
-  orientation: 'portrait';
-  label: string;
+export interface PaperSheetConfig {
+  selection: PaperSizeId;
+  orientation: PaperOrientation;
+  customWidthMm: number;
+  customHeightMm: number;
+  displayUnit: DisplayUnit;
+  lockSquare: boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -219,6 +230,7 @@ export interface CategorySettingsMap {
 export type StyleByCategoryMap = Record<PatternCategory, string>;
 
 export interface PaperConfig {
+  paper?: PaperSheetConfig;
   background: string;
   category: PatternCategory;
   styleByCategory: StyleByCategoryMap;

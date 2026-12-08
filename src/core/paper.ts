@@ -1,46 +1,52 @@
-import { PaperConfig, PaperOrientation, PaperPreset, PaperPresetId } from './types';
+import {
+  MM_PER_INCH,
+  PAPER_SIZE_REGISTRY,
+  PT_PER_INCH,
+  PageSpec,
+  formatDimensions,
+  getPaperEntry,
+  mmToPt,
+  mmToPx as sharedMmToPx,
+  resolvePage,
+} from '../lib/paperSizes';
+import {
+  PaperConfig,
+  PaperOrientation,
+  PaperPreset,
+  PaperPresetId,
+} from './types';
 
-export const MM_PER_INCH = 25.4;
-export const PT_PER_INCH = 72;
+export { MM_PER_INCH, PT_PER_INCH, mmToPt };
 export const MM_TO_PT = PT_PER_INCH / MM_PER_INCH;
 
-export const PAPER_PRESETS: readonly PaperPreset[] = [
-  {
-    id: 'a4',
-    name: 'A4',
-    subtitle: '210 × 297 mm',
-    widthMm: 210,
-    heightMm: 297,
-    allowOrientation: true,
-  },
-  {
-    id: 'a5',
-    name: 'A5',
-    subtitle: '148 × 210 mm',
-    widthMm: 148,
-    heightMm: 210,
-    allowOrientation: true,
-  },
-  {
-    id: 'letter',
-    name: 'US Letter',
-    subtitle: '215.9 × 279.4 mm',
-    widthMm: 215.9,
-    heightMm: 279.4,
-    allowOrientation: true,
-  },
-  {
-    id: 'custom',
-    name: 'Custom',
-    subtitle: 'Custom mm',
-    widthMm: 210,
-    heightMm: 297,
-    allowOrientation: false,
-  },
-];
+export const PAPER_PRESETS: readonly PaperPreset[] = PAPER_SIZE_REGISTRY.map(
+  (entry) => ({
+    id: entry.id,
+    name: entry.label,
+    subtitle:
+      entry.id === 'custom'
+        ? entry.note ?? '30 to 1500 mm'
+        : formatDimensions(entry.widthMm, entry.heightMm, 'mm'),
+    widthMm: entry.widthMm,
+    heightMm: entry.heightMm,
+    allowOrientation: !entry.isSquare && entry.id !== 'custom',
+    isSquare: entry.isSquare,
+  }),
+);
 
 export function getPaperPreset(id: PaperPresetId): PaperPreset {
-  return PAPER_PRESETS.find((p) => p.id === id) ?? PAPER_PRESETS[0];
+  const found = PAPER_PRESETS.find((p) => p.id === id);
+  if (found) return found;
+  const entry = getPaperEntry(id);
+  return {
+    id: entry.id,
+    name: entry.label,
+    subtitle: formatDimensions(entry.widthMm, entry.heightMm, 'mm'),
+    widthMm: entry.widthMm,
+    heightMm: entry.heightMm,
+    allowOrientation: !entry.isSquare && entry.id !== 'custom',
+    isSquare: entry.isSquare,
+  };
 }
 
 export function clampMm(val: number, min: number, max: number): number {
@@ -48,27 +54,21 @@ export function clampMm(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
+export function resolveActivePaperSpec(paper: PaperConfig): PageSpec {
+  return resolvePage(paper.preset, paper.orientation, {
+    widthMm: paper.widthMm,
+    heightMm: paper.heightMm,
+  });
+}
+
 export function resolvePaperSizeMm(paper: PaperConfig): {
   widthMm: number;
   heightMm: number;
   effectiveMarginMm: number;
 } {
-  let widthMm: number;
-  let heightMm: number;
-
-  if (paper.preset === 'custom') {
-    widthMm = clampMm(paper.widthMm, 20, 1500);
-    heightMm = clampMm(paper.heightMm, 20, 1500);
-  } else {
-    const preset = getPaperPreset(paper.preset);
-    if (!preset.allowOrientation || paper.orientation === 'portrait') {
-      widthMm = preset.widthMm;
-      heightMm = preset.heightMm;
-    } else {
-      widthMm = preset.heightMm;
-      heightMm = preset.widthMm;
-    }
-  }
+  const spec = resolveActivePaperSpec(paper);
+  const widthMm = spec.widthMm;
+  const heightMm = spec.heightMm;
 
   const maxMargin = Math.max(0, Math.min(widthMm, heightMm) / 2 - 5);
   const effectiveMarginMm = paper.fullBleed
@@ -86,11 +86,8 @@ export function getPresetDimensions(
   presetId: PaperPresetId,
   orientation: PaperOrientation,
 ): { widthMm: number; heightMm: number } {
-  const preset = getPaperPreset(presetId);
-  if (!preset.allowOrientation || orientation === 'portrait') {
-    return { widthMm: preset.widthMm, heightMm: preset.heightMm };
-  }
-  return { widthMm: preset.heightMm, heightMm: preset.widthMm };
+  const spec = resolvePage(presetId, orientation);
+  return { widthMm: spec.widthMm, heightMm: spec.heightMm };
 }
 
 export function roundMm(val: number): number {
@@ -103,9 +100,5 @@ export function formatMm(mm: number): string {
 }
 
 export function mmToPx(mm: number, dpi = 96): number {
-  return (mm * dpi) / MM_PER_INCH;
-}
-
-export function mmToPt(mm: number): number {
-  return mm * MM_TO_PT;
+  return sharedMmToPx(mm, dpi);
 }

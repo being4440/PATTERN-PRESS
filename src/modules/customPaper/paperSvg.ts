@@ -1,13 +1,26 @@
+import { PageSpec, resolvePage } from '../../lib/paperSizes';
 import { normalizeHexStrict } from './colourUtils';
 import { generatePatternFragment } from './generators';
-import { PageSpec, PaperConfig } from './types';
+import { PaperConfig, PaperSheetConfig } from './types';
 
-export const A4_PORTRAIT_PAGE: PageSpec = {
-  widthMm: 210,
-  heightMm: 297,
+export const DEFAULT_PAPER_SHEET_CONFIG: PaperSheetConfig = {
+  selection: 'a4',
   orientation: 'portrait',
-  label: '210 x 297 mm · Portrait',
+  customWidthMm: 210,
+  customHeightMm: 297,
+  displayUnit: 'mm',
+  lockSquare: false,
 };
+
+export const A4_PORTRAIT_PAGE: PageSpec = resolvePage('a4', 'portrait');
+
+export function resolveCustomPaperPage(config: PaperConfig): PageSpec {
+  const sheet = config.paper ?? DEFAULT_PAPER_SHEET_CONFIG;
+  return resolvePage(sheet.selection, sheet.orientation, {
+    widthMm: sheet.customWidthMm,
+    heightMm: sheet.customHeightMm,
+  });
+}
 
 /**
  * Single source of truth for Custom Colour Paper SVG generation.
@@ -15,11 +28,12 @@ export const A4_PORTRAIT_PAGE: PageSpec = {
  */
 export function buildPaperSVG(
   config: PaperConfig,
-  page: PageSpec = A4_PORTRAIT_PAGE,
+  page?: PageSpec,
 ): string {
+  const resolvedPage = page ?? resolveCustomPaperPage(config);
   const bg = normalizeHexStrict(config.background) ?? '#FAF7F2';
-  const w = page.widthMm;
-  const h = page.heightMm;
+  const w = resolvedPage.widthMm;
+  const h = resolvedPage.heightMm;
 
   if (config.category === 'none') {
     return [
@@ -29,7 +43,7 @@ export function buildPaperSVG(
     ].join('\n');
   }
 
-  const fragment = generatePatternFragment(config, page);
+  const fragment = generatePatternFragment(config, resolvedPage);
 
   const defsBlock = fragment.defs
     ? `  <defs>\n${fragment.defs}\n  </defs>\n`

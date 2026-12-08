@@ -1,3 +1,4 @@
+import { getMaxMotifOrTileSizeMm } from '../../../lib/paperSizes';
 import { normalizeHexStrict } from '../colourUtils';
 import { PlaceMotifsResult, placeMotifs } from '../placementEngine';
 import {
@@ -53,7 +54,8 @@ export function computeMotifPackPlacement<TMotif extends string>(
   effectiveRotationDeg: number;
 } {
   const def = getMotifDef(defs, settings.motif);
-  const mw = Math.max(6, Math.min(60, settings.sizeMm));
+  const maxSize = Math.max(6, getMaxMotifOrTileSizeMm(page));
+  const mw = Math.max(6, Math.min(maxSize, settings.sizeMm));
   const mh = mw * (def.viewBox.height / def.viewBox.width);
   const effectiveRotationDeg = def.rotatable ? (settings.rotationDeg ?? 0) : 0;
 

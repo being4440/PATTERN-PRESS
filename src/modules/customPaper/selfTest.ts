@@ -1,3 +1,10 @@
+import {
+  PAPER_SIZE_REGISTRY,
+  addCropMarksToSvg,
+  buildMultiUpA4SVG,
+  computeMultiUpA4Plan,
+  resolvePage,
+} from '../../lib/paperSizes';
 import { hasLowContrast, normalizeHexStrict } from './colourUtils';
 import {
   buildCustomPaperFilename,
@@ -32,7 +39,11 @@ import {
   computeEquilateralTriangleBounds,
   computeGeometricPlacement,
 } from './generators/geometric';
-import { A4_PORTRAIT_PAGE, buildPaperSVG } from './paperSvg';
+import {
+  A4_PORTRAIT_PAGE,
+  DEFAULT_PAPER_SHEET_CONFIG,
+  buildPaperSVG,
+} from './paperSvg';
 import {
   MotifLayoutMode,
   placeMotifs,
@@ -40,6 +51,21 @@ import {
 } from './placementEngine';
 import { createDefaultPaperConfig, useCustomPaperStore } from './store';
 import { CustomPaperSelfTestCase, CustomPaperSelfTestResult } from './types';
+
+const BASELINE_CP_LINES_LEN = 1925;
+const BASELINE_CP_LINES_SHA256 =
+  '5d1bb0ae6df50cb2d1a59d0668700a1d047486f5c5d348d1fb9e08776be56655';
+const BASELINE_CP_BOWS_LEN = 6657;
+const BASELINE_CP_BOWS_SHA256 =
+  '9950d26707993074c146c96294b3f845856410d954436da6d53248ce5296fd02';
+
+async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 function parseLineCoordinates(svg: string): Array<{
   x1: number;
@@ -1382,14 +1408,14 @@ export const CUSTOM_PAPER_SELF_TESTS: CustomPaperSelfTestCase[] = [
           cfg.background = bg;
           const res = exportPaperToSVG(cfg, fixedDate);
           const nameOk =
-            res.filename === `custom-paper-${cat}-20261207.svg` &&
+            res.filename === `custom-paper-${cat}-a4-20261207.svg` &&
             res.blob.size > 0;
           if (nameOk) okCount += 1;
         }
       }
       const fnameCheck =
-        buildCustomPaperFilename('bows', 'pdf', fixedDate) ===
-        'custom-paper-bows-20261207.pdf';
+        buildCustomPaperFilename('bows', 'a4', 'pdf', fixedDate) ===
+        'custom-paper-bows-a4-20261207.pdf';
       const passed = okCount === total && fnameCheck;
       return {
         id: 'c7-all-categories-all-backgrounds',
@@ -1580,6 +1606,109 @@ export const CUSTOM_PAPER_SELF_TESTS: CustomPaperSelfTestCase[] = [
         passed,
         expected: 'Shown for planets/butterfly/pencil/diamond; hidden for cherries/cupcakes/bunny/dots/clouds/envelope',
         actual: `shownOk=${shownOk}, hiddenOk=${hiddenOk}`,
+      };
+    },
+  },
+
+  // PHASE PATCH — Multiple Paper Sizes
+  {
+    id: 'pp-cp-a4-byte-identical',
+    phase: 'Paper Sizes',
+    name: 'A4 regression: Custom Colour Paper lines & bows A4 SVG match baseline SHA-256 byte-for-byte',
+    run: async (): Promise<CustomPaperSelfTestResult> => {
+      const cfgLines = createDefaultPaperConfig();
+      const svgLines = buildPaperSVG(cfgLines, A4_PORTRAIT_PAGE);
+      const hashLines = await sha256Hex(svgLines);
+
+      const cfgBows = createDefaultPaperConfig();
+      cfgBows.category = 'bows';
+      const svgBows = buildPaperSVG(cfgBows, A4_PORTRAIT_PAGE);
+      const hashBows = await sha256Hex(svgBows);
+
+      const linesOk =
+        svgLines.length === BASELINE_CP_LINES_LEN &&
+        hashLines === BASELINE_CP_LINES_SHA256;
+      const bowsOk =
+        svgBows.length === BASELINE_CP_BOWS_LEN &&
+        hashBows === BASELINE_CP_BOWS_SHA256;
+      const passed = linesOk && bowsOk;
+
+      return {
+        id: 'pp-cp-a4-byte-identical',
+        phase: 'Paper Sizes',
+        name: 'A4 regression: Custom Colour Paper lines & bows A4 SVG match baseline SHA-256 byte-for-byte',
+        passed,
+        expected: `lines=${BASELINE_CP_LINES_LEN}/${BASELINE_CP_LINES_SHA256.slice(0, 10)}, bows=${BASELINE_CP_BOWS_LEN}/${BASELINE_CP_BOWS_SHA256.slice(0, 10)}`,
+        actual: `lines=${svgLines.length}/${hashLines.slice(0, 10)}, bows=${svgBows.length}/${hashBows.slice(0, 10)}`,
+      };
+    },
+  },
+  {
+    id: 'pp-cp-all-paper-sizes',
+    phase: 'Paper Sizes',
+    name: 'Custom Colour Paper generates valid unclipped SVGs, scaled safe margin, crop marks & multi-up A4 across all paper sizes',
+    run: (): CustomPaperSelfTestResult => {
+      const ids = PAPER_SIZE_REGISTRY.filter((p) => p.id !== 'custom').map(
+        (p) => p.id,
+      );
+      const failures: string[] = [];
+
+      for (const id of ids) {
+        const page = resolvePage(id, 'portrait');
+        const cfg = createDefaultPaperConfig();
+        cfg.category = 'bows';
+        cfg.paper = {
+          ...DEFAULT_PAPER_SHEET_CONFIG,
+          ...(cfg.paper ?? {}),
+          selection: id,
+          orientation: 'portrait',
+        };
+        if (id === 'origami6cm') {
+          cfg.settingsByCategory.bows = {
+            ...cfg.settingsByCategory.bows,
+            sizeMm: 12,
+            safeMarginMm: 3.6,
+          };
+        }
+
+        const svg1 = buildPaperSVG(cfg, page);
+        const svg2 = buildPaperSVG(cfg, page);
+        const info = getMotifPlacementForConfig(cfg, page);
+
+        const dimsOk =
+          svg1.includes(`width="${page.widthMm}mm"`) &&
+          svg1.includes(`height="${page.heightMm}mm"`) &&
+          svg1.includes(`viewBox="0 0 ${page.widthMm} ${page.heightMm}"`);
+
+        if (!dimsOk || svg1 !== svg2 || !info || !info.validation.allPassed) {
+          failures.push(id);
+        }
+      }
+
+      const orig6 = resolvePage('origami6cm', 'portrait');
+      const cfg6 = createDefaultPaperConfig();
+      cfg6.category = 'bows';
+      cfg6.settingsByCategory.bows.sizeMm = 12;
+      cfg6.settingsByCategory.bows.safeMarginMm = 3.6;
+      const svg6 = buildPaperSVG(cfg6, orig6);
+      const plan6 = computeMultiUpA4Plan(orig6);
+      const multiUp6 = buildMultiUpA4SVG(svg6, orig6, plan6);
+      const crop6 = addCropMarksToSvg(svg6, 60, 60, 8);
+      const multiOk =
+        plan6.count === 12 &&
+        multiUp6.includes('width="210mm" height="297mm"') &&
+        crop6.includes('width="76mm" height="76mm"');
+
+      const passed = failures.length === 0 && multiOk;
+      return {
+        id: 'pp-cp-all-paper-sizes',
+        phase: 'Paper Sizes',
+        name: 'Custom Colour Paper generates valid unclipped SVGs, scaled safe margin, crop marks & multi-up A4 across all paper sizes',
+        passed,
+        expected: `${ids.length}/${ids.length} paper sizes pass unclipped motif placement + multi-up A4 + crop marks`,
+        actual: passed
+          ? `All ${ids.length} paper sizes passed, 6×6cm multi-up=${plan6.count}`
+          : `Failed: ${failures.join(', ')}, multiOk=${multiOk}`,
       };
     },
   },

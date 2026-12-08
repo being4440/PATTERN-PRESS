@@ -12,13 +12,15 @@ import {
   Sparkles,
   Trash2,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import { ChangeEvent, DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { extractColoursFromSvgMarkup } from '../core/colourEditor';
-import { getLowDpiWarning } from '../core/exporter';
+import { PngDpi, getLowDpiWarning } from '../core/exporter';
 import {
   buildLayout,
   buildLayoutSVG,
+  isSectionGridUsable,
   resolveSectionGrid,
   validateCustomCopiesInput,
 } from '../core/layoutEngine';
@@ -28,22 +30,32 @@ import {
   SeamlessValidationReport,
   buildSeamless3x3Config,
 } from '../core/motifGuard';
-import { PAPER_PRESETS, formatMm, getPaperPreset } from '../core/paper';
+import { formatMm, getPaperPreset, resolveActivePaperSpec } from '../core/paper';
 import {
   computeUniformTileDimensions,
   computeUniformTileDimensionsFromHeight,
 } from '../core/tileExtractor';
 import {
   LayoutModel,
-  PaperPresetId,
   PatternConfig,
   RepeatMode,
   TileSizePreset,
   TileSource,
 } from '../core/types';
 import { processUploadedFile } from '../core/upload';
+import {
+  DisplayUnit,
+  PrintLayoutMode,
+  computeMultiUpA4Plan,
+  computeSafePngExportPlan,
+  formatDimensions,
+  formatSize,
+  getMaxMotifOrTileSizeMm,
+  getShorterSideMm,
+} from '../lib/paperSizes';
 import { CollapsibleSection } from './CollapsibleSection';
 import { PaletteSection } from './PaletteSection';
+import { PaperSizeControl } from './PaperSizeControl';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -56,10 +68,17 @@ interface SidebarProps {
   seamlessReport: SeamlessValidationReport | null;
   config: PatternConfig;
   layoutModel: LayoutModel;
+  pngDpi: PngDpi;
+  sizeNotice: string | null;
+  cropMarks: boolean;
+  printLayoutMode: PrintLayoutMode;
   showRepeatBoundaries: boolean;
   showCuttingGuides: boolean;
   onSetSource: (source: TileSource | null) => void;
-  onUpdatePaper: (patch: Partial<PatternConfig['paper']>) => void;
+  onUpdatePaper: (
+    patch: Partial<PatternConfig['paper']>,
+    recordHistory?: boolean,
+  ) => void;
   onUpdateTile: (patch: Partial<PatternConfig['tile']>) => void;
   onUpdateCopies: (patch: Partial<PatternConfig['copies']>) => void;
   onUpdateSectionContent: (patch: Partial<PatternConfig['sectionContent']>) => void;
@@ -76,14 +95,24 @@ interface SidebarProps {
   onSetIncludeGuidesInExport: (include: boolean) => void;
   onSetShowRepeatBoundaries: (show: boolean) => void;
   onSetShowCuttingGuides: (show: boolean) => void;
+  onDismissSizeNotice: () => void;
+  onChangeCropMarks: (enabled: boolean) => void;
+  onChangePrintLayoutMode: (mode: PrintLayoutMode) => void;
 }
 
-const TILE_PRESETS: Array<{ id: TileSizePreset; label: string; mm?: number }> = [
+const BASE_TILE_PRESETS: Array<{
+  id: TileSizePreset;
+  label: string;
+  mm?: number;
+  conditional?: boolean;
+}> = [
+  { id: 'xs10', label: 'XS 10', mm: 10, conditional: true },
   { id: 'tiny', label: 'Tiny 20', mm: 20 },
   { id: 'small', label: 'Small 25', mm: 25 },
   { id: 'medium', label: 'Medium 35', mm: 35 },
   { id: 'large', label: 'Large 50', mm: 50 },
   { id: '75', label: '75', mm: 75 },
+  { id: 'xl80', label: 'XL 80', mm: 80, conditional: true },
   { id: '100', label: '100', mm: 100 },
   { id: '125', label: '125', mm: 125 },
   { id: '150', label: '150', mm: 150 },
@@ -120,20 +149,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function getPaperLabelForQuestion(preset: PaperPresetId): string {
-  switch (preset) {
-    case 'a4':
-      return 'A4';
-    case 'a5':
-      return 'A5';
-    case 'letter':
-      return 'Letter';
-    case 'custom':
-    default:
-      return 'Custom';
-  }
 }
 
 function MiniPaperThumbnail({
@@ -189,6 +204,10 @@ export function Sidebar({
   seamlessReport,
   config,
   layoutModel,
+  pngDpi,
+  sizeNotice,
+  cropMarks,
+  printLayoutMode,
   showRepeatBoundaries,
   showCuttingGuides,
   onSetSource,
@@ -209,6 +228,9 @@ export function Sidebar({
   onSetIncludeGuidesInExport,
   onSetShowRepeatBoundaries,
   onSetShowCuttingGuides,
+  onDismissSizeNotice,
+  onChangeCropMarks,
+  onChangePrintLayoutMode,
 }: SidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const customCopiesInputRef = useRef<HTMLInputElement | null>(null);
@@ -356,11 +378,25 @@ export function Sidebar({
     void handleFile(file);
   };
 
-  const activePaperPreset = getPaperPreset(config.paper.preset);
+  const pageSpec = resolveActivePaperSpec(config.paper);
+  const displayUnit = config.paper.displayUnit ?? 'mm';
+  const shorterSideMm = getShorterSideMm(pageSpec);
+  const maxHalfSheetMm = getMaxMotifOrTileSizeMm(pageSpec);
   const firstSec = layoutModel.sections[0];
-  const paperQuestionName = getPaperLabelForQuestion(config.paper.preset);
+  const paperQuestionName = pageSpec.label;
   const isCustomCopies =
     customCopiesSelected || !PRESET_COUNTS.has(config.copies.count);
+
+  const visibleTilePresets = BASE_TILE_PRESETS.filter(
+    (p) => !p.conditional || !p.mm || p.mm <= shorterSideMm * 0.5 + 1e-6,
+  );
+
+  const multiUpPlan = computeMultiUpA4Plan(pageSpec);
+  const effectiveExportPage =
+    printLayoutMode === 'multi-up-a4' && multiUpPlan.eligible
+      ? { label: 'A4 (multi-up)', widthMm: 210, heightMm: 297 }
+      : pageSpec;
+  const pngPlan = computeSafePngExportPlan(effectiveExportPage, pngDpi);
 
   const manualProduct = config.copies.manualCols * config.copies.manualRows;
   const manualGridInvalid =
@@ -370,9 +406,28 @@ export function Sidebar({
   return (
     <aside className="w-full md:w-80 lg:w-[356px] shrink-0 bg-paper border-b md:border-b-0 md:border-r border-border-soft flex flex-col min-h-0 max-h-[48vh] md:max-h-none">
       <div className="flex-1 overflow-y-auto pp-scroll">
-        {/* Global placement / low-DPI warnings if active */}
-        {(layoutModel.placementLimitWarning || lowDpiWarning) && (
+        {/* Global placement / size / low-DPI warnings if active */}
+        {(sizeNotice || layoutModel.placementLimitWarning || lowDpiWarning) && (
           <div className="p-3 border-b border-border-soft space-y-2 bg-amber-50/50">
+            {sizeNotice && (
+              <div
+                role="status"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 flex items-start justify-between gap-2 text-xs text-amber-900"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span>{sizeNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onDismissSizeNotice}
+                  aria-label="Dismiss size adjustment notice"
+                  className="p-0.5 rounded hover:bg-black/5 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             {layoutModel.placementLimitWarning && (
               <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 flex items-start gap-2 text-xs text-amber-900">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
@@ -836,13 +891,23 @@ export function Sidebar({
                   Tile size preset
                 </label>
                 <div className="flex flex-wrap gap-1.5">
-                  {TILE_PRESETS.map((preset) => {
+                  {visibleTilePresets.map((preset) => {
                     const active = config.tile.sizePreset === preset.id;
+                    const exceedsHalf =
+                      Boolean(preset.mm) &&
+                      (preset.mm ?? 0) > shorterSideMm * 0.5 + 1e-6;
                     return (
                       <button
                         key={preset.id}
                         type="button"
+                        disabled={exceedsHalf}
+                        title={
+                          exceedsHalf
+                            ? `Exceeds ${formatMm(maxHalfSheetMm)} mm (50% of shorter sheet side)`
+                            : undefined
+                        }
                         onClick={() => {
+                          if (exceedsHalf) return;
                           if (preset.mm) {
                             const dims = computeUniformTileDimensions(
                               preset.mm,
@@ -858,9 +923,11 @@ export function Sidebar({
                           }
                         }}
                         className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                          active
-                            ? 'bg-lavender-soft border-lavender text-lavender-deep'
-                            : 'bg-cream/70 border-border-soft text-ink-muted hover:text-ink'
+                          exceedsHalf
+                            ? 'bg-cream/40 border-border-soft text-ink-muted/50 opacity-45 cursor-not-allowed'
+                            : active
+                              ? 'bg-lavender-soft border-lavender text-lavender-deep'
+                              : 'bg-cream/70 border-border-soft text-ink-muted hover:text-ink'
                         }`}
                       >
                         {preset.label}
@@ -1190,119 +1257,40 @@ export function Sidebar({
         {/* 4. Paper */}
         <CollapsibleSection
           title="Paper"
-          subtitle={`${formatMm(layoutModel.pageWidthMm)} × ${formatMm(layoutModel.pageHeightMm)} mm`}
-          helpText="Choose physical sheet size (A4, A5, US Letter, or custom mm), orientation, print margin, full-bleed mode, and sheet background colour."
+          subtitle={formatSize(pageSpec, displayUnit, false)}
+          helpText="Choose physical sheet size (ISO A-series, US, Origami square, or custom mm), orientation, print margin, full-bleed mode, and sheet background colour."
         >
-          <div className="grid grid-cols-2 gap-1.5">
-            {PAPER_PRESETS.map((p) => {
-              const active = config.paper.preset === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    const patch: Partial<PatternConfig['paper']> = {
-                      preset: p.id as PaperPresetId,
-                    };
-                    if (p.id !== 'custom') {
-                      patch.widthMm = p.widthMm;
-                      patch.heightMm = p.heightMm;
-                    }
-                    onUpdatePaper(patch);
-                  }}
-                  className={`px-2.5 py-2 rounded-lg text-left border transition-colors ${
-                    active
-                      ? 'bg-lavender-soft border-lavender text-lavender-deep'
-                      : 'bg-cream/60 border-border-soft text-ink hover:bg-cream'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">{p.name}</div>
-                  <div className="text-[11px] opacity-75 font-mono tabular-nums">
-                    {p.subtitle}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {activePaperPreset.allowOrientation && (
-            <div>
-              <label className="block text-xs font-medium text-ink-muted mb-1.5">
-                Orientation
-              </label>
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-cream border border-border-soft">
-                <button
-                  type="button"
-                  onClick={() => onUpdatePaper({ orientation: 'portrait' })}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-medium transition-colors ${
-                    config.paper.orientation === 'portrait'
-                      ? 'bg-paper text-ink shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  Portrait
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdatePaper({ orientation: 'landscape' })}
-                  className={`py-1.5 px-2.5 rounded-lg text-xs font-medium transition-colors ${
-                    config.paper.orientation === 'landscape'
-                      ? 'bg-paper text-ink shadow-xs'
-                      : 'text-ink-muted hover:text-ink'
-                  }`}
-                >
-                  Landscape
-                </button>
-              </div>
-            </div>
-          )}
-
-          {config.paper.preset === 'custom' && (
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label
-                  htmlFor="custom-w"
-                  className="block text-xs font-medium text-ink-muted mb-1"
-                >
-                  Width (mm)
-                </label>
-                <input
-                  id="custom-w"
-                  type="number"
-                  min={20}
-                  max={1500}
-                  value={config.paper.widthMm}
-                  onChange={(e) =>
-                    onUpdatePaper({
-                      widthMm: Math.max(20, Number(e.target.value) || 20),
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/40 text-xs font-mono tabular-nums text-ink focus:outline-none focus:border-lavender"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="custom-h"
-                  className="block text-xs font-medium text-ink-muted mb-1"
-                >
-                  Height (mm)
-                </label>
-                <input
-                  id="custom-h"
-                  type="number"
-                  min={20}
-                  max={1500}
-                  value={config.paper.heightMm}
-                  onChange={(e) =>
-                    onUpdatePaper({
-                      heightMm: Math.max(20, Number(e.target.value) || 20),
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-border-soft bg-cream/40 text-xs font-mono tabular-nums text-ink focus:outline-none focus:border-lavender"
-                />
-              </div>
-            </div>
-          )}
+          <PaperSizeControl
+            selection={config.paper.preset}
+            orientation={config.paper.orientation}
+            customWidthMm={config.paper.widthMm}
+            customHeightMm={config.paper.heightMm}
+            displayUnit={displayUnit}
+            resolvedPage={pageSpec}
+            lockSquare={Boolean(config.paper.lockSquare)}
+            onSelectPaper={(id) => {
+              const p = getPaperPreset(id);
+              const patch: Partial<PatternConfig['paper']> = {
+                preset: id,
+              };
+              if (id !== 'custom') {
+                patch.widthMm = p.widthMm;
+                patch.heightMm = p.heightMm;
+                patch.lockSquare = p.isSquare;
+              }
+              onUpdatePaper(patch);
+            }}
+            onChangeOrientation={(orientation) => onUpdatePaper({ orientation })}
+            onChangeCustomSize={(widthMm, heightMm) =>
+              onUpdatePaper({ preset: 'custom', widthMm, heightMm })
+            }
+            onChangeDisplayUnit={(unit: DisplayUnit) =>
+              onUpdatePaper({ displayUnit: unit }, false)
+            }
+            onToggleLockSquare={(locked) =>
+              onUpdatePaper({ lockSquare: locked }, false)
+            }
+          />
 
           {/* Margins & Full-Bleed */}
           <div className="space-y-2">
@@ -1417,13 +1405,31 @@ export function Sidebar({
                   manualRows: 1,
                 },
               );
+              const usability = isSectionGridUsable(
+                layoutModel.printableRect.width,
+                layoutModel.printableRect.height,
+                {
+                  count: opt.count,
+                  gridMode: 'auto',
+                  manualCols: 1,
+                  manualRows: 1,
+                },
+                20,
+              );
               const selected = !isCustomCopies && config.copies.count === opt.count;
 
               return (
                 <button
                   key={opt.count}
                   type="button"
+                  disabled={!usability.usable}
+                  title={
+                    !usability.usable
+                      ? `Sections would be smaller than 20 mm (${formatMm(usability.secWidthMm)} × ${formatMm(usability.secHeightMm)} mm)`
+                      : undefined
+                  }
                   onClick={() => {
+                    if (!usability.usable) return;
                     setCustomCopiesSelected(false);
                     onUpdateCopies({
                       count: opt.count,
@@ -1431,9 +1437,11 @@ export function Sidebar({
                     });
                   }}
                   className={`p-2 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
-                    selected
-                      ? 'bg-lavender-soft border-lavender text-lavender-deep shadow-xs'
-                      : 'bg-cream/55 border-border-soft text-ink hover:bg-cream'
+                    !usability.usable
+                      ? 'bg-cream/35 border-border-soft text-ink-muted/50 opacity-45 cursor-not-allowed'
+                      : selected
+                        ? 'bg-lavender-soft border-lavender text-lavender-deep shadow-xs'
+                        : 'bg-cream/55 border-border-soft text-ink hover:bg-cream'
                   }`}
                 >
                   <MiniPaperThumbnail
@@ -1588,7 +1596,7 @@ export function Sidebar({
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-lavender-deep font-semibold">
-                {formatMm(firstSec.rect.width)} × {formatMm(firstSec.rect.height)} mm each
+                {formatDimensions(firstSec.rect.width, firstSec.rect.height, displayUnit)} each
               </span>
             </div>
           )}
@@ -1865,7 +1873,87 @@ export function Sidebar({
           />
         </CollapsibleSection>
 
-        {/* 7. Advanced */}
+        {/* 7. Print & Export */}
+        <CollapsibleSection
+          title="Print & Export"
+          subtitle={`${pngPlan.widthPx} × ${pngPlan.heightPx} px PNG`}
+          helpText="Optional crop marks (+8 mm trim border), multi-up A4 tiling for smaller sheets, live PNG resolution check, and printing notes."
+          defaultOpen
+        >
+          {multiUpPlan.eligible && (
+            <div className="rounded-xl border border-border-soft bg-cream/50 p-2.5 space-y-2">
+              <span className="block text-[11px] font-medium text-ink">
+                Print sheet layout
+              </span>
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-paper border border-border-soft">
+                <button
+                  type="button"
+                  onClick={() => onChangePrintLayoutMode('exact')}
+                  className={`py-1 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                    printLayoutMode === 'exact'
+                      ? 'bg-lavender-soft text-lavender-deep'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  Exact size only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangePrintLayoutMode('multi-up-a4')}
+                  className={`py-1 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                    printLayoutMode === 'multi-up-a4'
+                      ? 'bg-lavender-soft text-lavender-deep'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  Tile onto A4
+                </button>
+              </div>
+              {printLayoutMode === 'multi-up-a4' && (
+                <p className="text-[11px] font-mono text-lavender-deep">
+                  {multiUpPlan.summaryText} (5 mm gap + trim marks)
+                </p>
+              )}
+            </div>
+          )}
+
+          {!(multiUpPlan.eligible && printLayoutMode === 'multi-up-a4') && (
+            <label className="flex items-center justify-between gap-3 text-xs text-ink cursor-pointer">
+              <span>Add crop marks (+8 mm trim border)</span>
+              <input
+                type="checkbox"
+                checked={cropMarks}
+                onChange={(e) => onChangeCropMarks(e.target.checked)}
+                className="rounded border-border-soft accent-lavender"
+              />
+            </label>
+          )}
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-mono tabular-nums text-ink-muted">
+              PNG export ({effectiveExportPage.label} at {pngPlan.effectiveDpi} DPI) ={' '}
+              {pngPlan.widthPx} × {pngPlan.heightPx} px
+            </p>
+            {pngPlan.notice && (
+              <p className="text-[11px] text-amber-900 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                {pngPlan.notice}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-border-soft bg-cream/50 px-2.5 py-2 text-[11px] text-ink-muted space-y-1 leading-snug">
+            <p className="font-medium text-ink">
+              Print at 100% / Actual size. Do not use &apos;Fit to page&apos;.
+            </p>
+            {pageSpec.isSquare && (
+              <p>
+                Print on A4 or A3 paper and cut along the sheet border.
+              </p>
+            )}
+          </div>
+        </CollapsibleSection>
+
+        {/* 8. Advanced */}
         <CollapsibleSection
           title="Advanced"
           subtitle="Preview overlays"

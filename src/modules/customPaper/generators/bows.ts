@@ -1,3 +1,4 @@
+import { getMaxMotifOrTileSizeMm } from '../../../lib/paperSizes';
 import { normalizeHexStrict, shadeHex, tintHex } from '../colourUtils';
 import { PlaceMotifsResult, placeMotifs } from '../placementEngine';
 import {
@@ -47,7 +48,8 @@ export function computeBowsPlacement(
   settings: BowsSettings,
   page: PageSpec,
 ): PlaceMotifsResult {
-  const mw = Math.max(8, Math.min(60, settings.sizeMm));
+  const maxSize = Math.max(8, getMaxMotifOrTileSizeMm(page));
+  const mw = Math.max(8, Math.min(maxSize, settings.sizeMm));
   const mh = mw * (BOW_VIEWBOX.height / BOW_VIEWBOX.width);
   return placeMotifs({
     page,

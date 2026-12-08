@@ -1,4 +1,5 @@
 import { PageSpec } from './types';
+import { getMaxAllowedSafeMarginMm } from '../../lib/paperSizes';
 
 export type MotifLayoutMode = 'grid' | 'half-drop' | 'brick';
 
@@ -104,7 +105,8 @@ export function computeRotatedBBox(
 }
 
 export function placeMotifs(input: PlaceMotifsInput): PlaceMotifsResult {
-  const safeMarginMm = Math.max(3, Math.min(20, input.safeMarginMm));
+  const maxSafeMargin = getMaxAllowedSafeMarginMm(input.page);
+  const safeMarginMm = Math.max(3, Math.min(maxSafeMargin, input.safeMarginMm));
   const usableW = Math.max(1, input.page.widthMm - 2 * safeMarginMm);
   const usableH = Math.max(1, input.page.heightMm - 2 * safeMarginMm);
   const usableRect = {

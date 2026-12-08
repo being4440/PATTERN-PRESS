@@ -48,6 +48,9 @@ function PatternPressWorkspace() {
   const history = usePatternStore((s) => s.history);
   const showRepeatBoundaries = usePatternStore((s) => s.showRepeatBoundaries);
   const showCuttingGuides = usePatternStore((s) => s.showCuttingGuides);
+  const sizeNotice = usePatternStore((s) => s.sizeNotice);
+  const cropMarks = usePatternStore((s) => s.cropMarks);
+  const printLayoutMode = usePatternStore((s) => s.printLayoutMode);
 
   const setSource = usePatternStore((s) => s.setSource);
   const updatePaper = usePatternStore((s) => s.updatePaper);
@@ -65,6 +68,9 @@ function PatternPressWorkspace() {
   const setIncludeGuidesInExport = usePatternStore((s) => s.setIncludeGuidesInExport);
   const setShowRepeatBoundaries = usePatternStore((s) => s.setShowRepeatBoundaries);
   const setShowCuttingGuides = usePatternStore((s) => s.setShowCuttingGuides);
+  const setCropMarks = usePatternStore((s) => s.setCropMarks);
+  const setPrintLayoutMode = usePatternStore((s) => s.setPrintLayoutMode);
+  const dismissSizeNotice = usePatternStore((s) => s.dismissSizeNotice);
   const undo = usePatternStore((s) => s.undo);
   const resetAll = usePatternStore((s) => s.resetAll);
 
@@ -194,15 +200,26 @@ function PatternPressWorkspace() {
   const runExportDirect = async (format: ExportFormat) => {
     setExportingFormat(format);
     setExportFeedback(null);
+    const exportOptions = { cropMarks, printLayoutMode };
     try {
       if (format === 'svg') {
-        const res = exportLayoutToSVG(layoutModel, activeTileSource, config);
+        const res = exportLayoutToSVG(
+          layoutModel,
+          activeTileSource,
+          config,
+          exportOptions,
+        );
         triggerBlobDownload(res.blob, res.filename);
         if (res.warnings.length > 0) {
           setExportFeedback({ error: null, warnings: res.warnings });
         }
       } else if (format === 'pdf') {
-        const res = await exportLayoutToPDF(layoutModel, activeTileSource, config);
+        const res = await exportLayoutToPDF(
+          layoutModel,
+          activeTileSource,
+          config,
+          exportOptions,
+        );
         triggerBlobDownload(res.blob, res.filename);
         if (res.warnings.length > 0) {
           setExportFeedback({ error: null, warnings: res.warnings });
@@ -213,6 +230,7 @@ function PatternPressWorkspace() {
           activeTileSource,
           config,
           pngDpi,
+          exportOptions,
         );
         triggerBlobDownload(res.blob, res.filename);
         if (res.warnings.length > 0) {
@@ -306,6 +324,10 @@ function PatternPressWorkspace() {
           seamlessReport={seamlessReport}
           config={config}
           layoutModel={layoutModel}
+          pngDpi={pngDpi}
+          sizeNotice={sizeNotice}
+          cropMarks={cropMarks}
+          printLayoutMode={printLayoutMode}
           showRepeatBoundaries={showRepeatBoundaries}
           showCuttingGuides={showCuttingGuides}
           onSetSource={setSource}
@@ -326,6 +348,9 @@ function PatternPressWorkspace() {
           onSetIncludeGuidesInExport={setIncludeGuidesInExport}
           onSetShowRepeatBoundaries={setShowRepeatBoundaries}
           onSetShowCuttingGuides={setShowCuttingGuides}
+          onDismissSizeNotice={dismissSizeNotice}
+          onChangeCropMarks={setCropMarks}
+          onChangePrintLayoutMode={setPrintLayoutMode}
         />
 
         <PreviewCanvas

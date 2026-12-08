@@ -7,10 +7,25 @@ import {
   Grid3x3,
   Image as ImageIcon,
   Loader2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { useMemo } from 'react';
 import { CollapsibleSection } from '../../../components/CollapsibleSection';
+import { PaperSizeControl } from '../../../components/PaperSizeControl';
+import {
+  DisplayUnit,
+  PaperOrientation,
+  PaperSizeId,
+  PrintLayoutMode,
+  computeMultiUpA4Plan,
+  computeSafePngExportPlan,
+  formatDimensions,
+  formatSize,
+  getMaxAllowedSafeMarginMm,
+  getMaxMotifOrTileSizeMm,
+  getShorterSideMm,
+} from '../../../lib/paperSizes';
 import { hasLowContrast } from '../colourUtils';
 import { CustomPaperExportFormat, CustomPaperPngDpi } from '../exporter';
 import {
@@ -19,11 +34,12 @@ import {
   getPatternGenerator,
 } from '../generators';
 import { getMotifDef } from '../generators/motifEngine';
-import { A4_PORTRAIT_PAGE } from '../paperSvg';
+import { DEFAULT_PAPER_SHEET_CONFIG, resolveCustomPaperPage } from '../paperSvg';
 import {
   CategorySettingsMap,
   MotifPackCategory,
   PaperConfig,
+  PaperSheetConfig,
   PatternCategory,
 } from '../types';
 import { PatternGallery } from './PatternGallery';
@@ -36,6 +52,11 @@ import { ToggleField } from './controls/ToggleField';
 
 interface CustomPaperControlsProps {
   config: PaperConfig;
+  paperSheet: PaperSheetConfig;
+  cropMarks: boolean;
+  printLayoutMode: PrintLayoutMode;
+  sizeNotice: string | null;
+  canUndoPaper: boolean;
   drawerOpen: boolean;
   exportingFormat: CustomPaperExportFormat | null;
   pngDpi: CustomPaperPngDpi;
@@ -43,12 +64,21 @@ interface CustomPaperControlsProps {
   exportWarnings: string[];
   onCloseDrawer: () => void;
   onChangeBackground: (hex: string) => void;
+  onSelectPaper: (id: PaperSizeId) => void;
+  onChangeOrientation: (orientation: PaperOrientation) => void;
+  onChangeCustomSize: (widthMm: number, heightMm: number) => void;
+  onChangeDisplayUnit: (unit: DisplayUnit) => void;
+  onToggleLockSquare: (locked: boolean) => void;
+  onDismissSizeNotice: () => void;
+  onUndoPaper: () => void;
   onSelectCategory: (category: PatternCategory) => void;
   onSelectMotif: (category: MotifPackCategory, motifId: string) => void;
   onUpdateCategorySettings: <K extends PatternCategory>(
     category: K,
     patch: Partial<CategorySettingsMap[K]>,
   ) => void;
+  onChangeCropMarks: (enabled: boolean) => void;
+  onChangePrintLayoutMode: (mode: PrintLayoutMode) => void;
   onOpenCheckRepeat: () => void;
   onChangePngDpi: (dpi: CustomPaperPngDpi) => void;
   onExport: (format: CustomPaperExportFormat) => void;
@@ -104,6 +134,11 @@ function getActiveSelectionSubtitle(config: PaperConfig): string {
 
 export function CustomPaperControls({
   config,
+  paperSheet = DEFAULT_PAPER_SHEET_CONFIG,
+  cropMarks,
+  printLayoutMode,
+  sizeNotice,
+  canUndoPaper,
   drawerOpen,
   exportingFormat,
   pngDpi,
@@ -111,9 +146,18 @@ export function CustomPaperControls({
   exportWarnings,
   onCloseDrawer,
   onChangeBackground,
+  onSelectPaper,
+  onChangeOrientation,
+  onChangeCustomSize,
+  onChangeDisplayUnit,
+  onToggleLockSquare,
+  onDismissSizeNotice,
+  onUndoPaper,
   onSelectCategory,
   onSelectMotif,
   onUpdateCategorySettings,
+  onChangeCropMarks,
+  onChangePrintLayoutMode,
   onOpenCheckRepeat,
   onChangePngDpi,
   onExport,
@@ -124,9 +168,37 @@ export function CustomPaperControls({
   const activeSubtitle = getActiveSelectionSubtitle(config);
   const isNoneMode = config.category === 'none';
 
+  const resolvedPage = useMemo(() => resolveCustomPaperPage(config), [config]);
+  const sheetDimsText = formatDimensions(
+    resolvedPage.widthMm,
+    resolvedPage.heightMm,
+    paperSheet.displayUnit,
+  );
+  const maxMotifCapMm = getMaxMotifOrTileSizeMm(resolvedPage);
+  const maxSafeMarginCapMm = getMaxAllowedSafeMarginMm(resolvedPage);
+  const maxLineThicknessMm = Math.max(
+    0.5,
+    Math.min(10, Math.round(getShorterSideMm(resolvedPage) * 0.2 * 10) / 10),
+  );
+
   const placementInfo = useMemo(
-    () => getMotifPlacementForConfig(config, A4_PORTRAIT_PAGE),
-    [config],
+    () => getMotifPlacementForConfig(config, resolvedPage),
+    [config, resolvedPage],
+  );
+
+  const multiUpPlan = useMemo(
+    () => computeMultiUpA4Plan(resolvedPage),
+    [resolvedPage],
+  );
+
+  const effectiveExportPage =
+    printLayoutMode === 'multi-up-a4' && multiUpPlan.eligible
+      ? { label: 'A4 (multi-up)', widthMm: 210, heightMm: 297 }
+      : resolvedPage;
+
+  const pngPlan = useMemo(
+    () => computeSafePngExportPlan(effectiveExportPage, pngDpi),
+    [effectiveExportPage, pngDpi],
   );
 
   const primaryFg = getPrimaryFgColourForCategory(config);
@@ -155,7 +227,45 @@ export function CustomPaperControls({
         </CollapsibleSection>
       </div>
 
-      {/* 2. Pattern Gallery (None first, then 5 motif packs + Classic) */}
+      {/* 2. Paper size */}
+      <div className="rounded-2xl border border-border-soft bg-paper shadow-xs overflow-hidden">
+        <CollapsibleSection
+          title="Paper"
+          subtitle={formatSize(resolvedPage, paperSheet.displayUnit, false)}
+          defaultOpen={true}
+        >
+          <div className="space-y-2.5">
+            <PaperSizeControl
+              selection={paperSheet.selection}
+              orientation={paperSheet.orientation}
+              customWidthMm={paperSheet.customWidthMm}
+              customHeightMm={paperSheet.customHeightMm}
+              displayUnit={paperSheet.displayUnit}
+              resolvedPage={resolvedPage}
+              lockSquare={paperSheet.lockSquare}
+              sizeNotice={sizeNotice}
+              onDismissNotice={onDismissSizeNotice}
+              onSelectPaper={onSelectPaper}
+              onChangeOrientation={onChangeOrientation}
+              onChangeCustomSize={onChangeCustomSize}
+              onChangeDisplayUnit={onChangeDisplayUnit}
+              onToggleLockSquare={onToggleLockSquare}
+            />
+            {canUndoPaper && (
+              <button
+                type="button"
+                onClick={onUndoPaper}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-border-soft bg-cream/70 hover:bg-lavender-soft text-ink hover:text-lavender-deep transition-colors"
+              >
+                <Undo2 className="w-3 h-3" />
+                Undo paper size change
+              </button>
+            )}
+          </div>
+        </CollapsibleSection>
+      </div>
+
+      {/* 3. Pattern Gallery (None first, then 5 motif packs + Classic) */}
       <div className="rounded-2xl border border-border-soft bg-paper shadow-xs overflow-hidden">
         <CollapsibleSection
           title="Pattern"
@@ -170,7 +280,7 @@ export function CustomPaperControls({
         </CollapsibleSection>
       </div>
 
-      {/* 3. Customise (hidden completely when None — Solid Colour is active) */}
+      {/* 4. Customise (hidden completely when None — Solid Colour is active) */}
       {!isNoneMode && (
         <div className="rounded-2xl border border-border-soft bg-paper shadow-xs overflow-hidden">
           <CollapsibleSection
@@ -263,14 +373,28 @@ export function CustomPaperControls({
                   );
                 }
 
+                let sliderMax = ctrl.max ?? 100;
+                if (
+                  ctrl.id === 'sizeMm' ||
+                  ctrl.id === 'spacingMm' ||
+                  ctrl.id === 'gapXMm' ||
+                  ctrl.id === 'gapYMm'
+                ) {
+                  sliderMax = Math.max(ctrl.min ?? 1, maxMotifCapMm);
+                } else if (ctrl.id === 'safeMarginMm') {
+                  sliderMax = maxSafeMarginCapMm;
+                } else if (ctrl.id === 'thicknessMm') {
+                  sliderMax = maxLineThicknessMm;
+                }
+
                 return (
                   <SliderField
                     key={`${config.category}-${ctrl.id}`}
                     id={`ctrl-${config.category}-${ctrl.id}`}
                     label={ctrl.label}
-                    value={Number(val ?? ctrl.min ?? 0)}
+                    value={Math.min(sliderMax, Number(val ?? ctrl.min ?? 0))}
                     min={ctrl.min ?? 0}
-                    max={ctrl.max ?? 100}
+                    max={sliderMax}
                     step={ctrl.step ?? 1}
                     unit={ctrl.unit}
                     disabled={isDisabled}
@@ -318,7 +442,7 @@ export function CustomPaperControls({
         </div>
       )}
 
-      {/* 4. Export */}
+      {/* 5. Export */}
       <div className="rounded-2xl border border-border-soft bg-paper shadow-xs overflow-hidden">
         <CollapsibleSection title="Export" defaultOpen={true}>
           <div className="space-y-3">
@@ -329,7 +453,7 @@ export function CustomPaperControls({
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span className="text-ink-muted truncate">
-                      Solid colour 210 × 297 mm ready
+                      Solid colour {sheetDimsText} ready
                     </span>
                   </>
                 ) : placementInfo ? (
@@ -353,7 +477,7 @@ export function CustomPaperControls({
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span className="text-ink-muted truncate">
-                      Full-bleed 210 × 297 mm ready
+                      Full-bleed {sheetDimsText} ready
                     </span>
                   </>
                 )}
@@ -369,6 +493,57 @@ export function CustomPaperControls({
                 </button>
               )}
             </div>
+
+            {/* Multi-up A4 printing option for smaller sheets */}
+            {multiUpPlan.eligible && (
+              <div className="rounded-xl border border-border-soft bg-cream/50 p-2.5 space-y-2">
+                <span className="block text-[11px] font-medium text-ink">
+                  Print sheet layout
+                </span>
+                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-paper border border-border-soft">
+                  <button
+                    type="button"
+                    onClick={() => onChangePrintLayoutMode('exact')}
+                    className={`py-1 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                      printLayoutMode === 'exact'
+                        ? 'bg-lavender-soft text-lavender-deep'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    Exact size only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangePrintLayoutMode('multi-up-a4')}
+                    className={`py-1 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                      printLayoutMode === 'multi-up-a4'
+                        ? 'bg-lavender-soft text-lavender-deep'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    Tile onto A4
+                  </button>
+                </div>
+                {printLayoutMode === 'multi-up-a4' && (
+                  <p className="text-[11px] font-mono text-lavender-deep">
+                    {multiUpPlan.summaryText} (5 mm gap + trim marks)
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Add crop marks checkbox */}
+            {!(multiUpPlan.eligible && printLayoutMode === 'multi-up-a4') && (
+              <label className="flex items-center justify-between gap-2 text-xs text-ink cursor-pointer">
+                <span>Add crop marks (+8 mm trim border)</span>
+                <input
+                  type="checkbox"
+                  checked={cropMarks}
+                  onChange={(e) => onChangeCropMarks(e.target.checked)}
+                  className="rounded border-border-soft accent-lavender"
+                />
+              </label>
+            )}
 
             <button
               type="button"
@@ -400,33 +575,56 @@ export function CustomPaperControls({
                 : 'Download Print-Ready PDF'}
             </button>
 
-            <div className="flex items-center rounded-xl border border-border-soft bg-paper overflow-hidden">
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => onExport('png')}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium hover:bg-lavender-soft text-ink hover:text-lavender-deep disabled:opacity-50 transition-colors"
-              >
-                {exportingFormat === 'png' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <ImageIcon className="w-3.5 h-3.5 text-lavender-deep" />
-                )}
-                {exportingFormat === 'png' ? 'Rendering PNG…' : 'Download PNG'}
-              </button>
-              <select
-                aria-label="PNG export DPI"
-                value={pngDpi}
-                disabled={isBusy}
-                onChange={(e) =>
-                  onChangePngDpi(Number(e.target.value) as CustomPaperPngDpi)
-                }
-                className="h-full px-2 py-2 text-[11px] font-mono tabular-nums bg-cream/70 border-l border-border-soft text-ink focus:outline-none focus:bg-lavender-soft"
-              >
-                <option value={150}>150 DPI</option>
-                <option value={300}>300 DPI</option>
-                <option value={600}>600 DPI</option>
-              </select>
+            <div className="space-y-1.5">
+              <div className="flex items-center rounded-xl border border-border-soft bg-paper overflow-hidden">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onExport('png')}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium hover:bg-lavender-soft text-ink hover:text-lavender-deep disabled:opacity-50 transition-colors"
+                >
+                  {exportingFormat === 'png' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-lavender-deep" />
+                  )}
+                  {exportingFormat === 'png' ? 'Rendering PNG…' : 'Download PNG'}
+                </button>
+                <select
+                  aria-label="PNG export DPI"
+                  value={pngDpi}
+                  disabled={isBusy}
+                  onChange={(e) =>
+                    onChangePngDpi(Number(e.target.value) as CustomPaperPngDpi)
+                  }
+                  className="h-full px-2 py-2 text-[11px] font-mono tabular-nums bg-cream/70 border-l border-border-soft text-ink focus:outline-none focus:bg-lavender-soft"
+                >
+                  <option value={150}>150 DPI</option>
+                  <option value={300}>300 DPI</option>
+                  <option value={600}>600 DPI</option>
+                </select>
+              </div>
+              <p className="text-[11px] font-mono tabular-nums text-ink-muted">
+                {effectiveExportPage.label} at {pngPlan.effectiveDpi} DPI ={' '}
+                {pngPlan.widthPx} × {pngPlan.heightPx} px
+              </p>
+              {pngPlan.notice && (
+                <p className="text-[11px] text-amber-900 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  {pngPlan.notice}
+                </p>
+              )}
+            </div>
+
+            {/* Print instructions */}
+            <div className="rounded-xl border border-border-soft bg-cream/50 px-2.5 py-2 text-[11px] text-ink-muted space-y-1 leading-snug">
+              <p className="font-medium text-ink">
+                Print at 100% / Actual size. Do not use &apos;Fit to page&apos;.
+              </p>
+              {resolvedPage.isSquare && (
+                <p>
+                  Print on A4 or A3 paper and cut along the sheet border.
+                </p>
+              )}
             </div>
 
             {exportError && (

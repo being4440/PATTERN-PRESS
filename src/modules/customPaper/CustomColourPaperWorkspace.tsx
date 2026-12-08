@@ -13,7 +13,7 @@ import {
   triggerCustomPaperDownload,
 } from './exporter';
 import { getMotifPlacementForConfig } from './generators';
-import { A4_PORTRAIT_PAGE } from './paperSvg';
+import { resolveCustomPaperPage } from './paperSvg';
 import { useCustomPaperStore } from './store';
 import { PaperConfig } from './types';
 
@@ -31,10 +31,17 @@ export function CustomColourPaperWorkspace() {
     warnings: string[];
   }>({ error: null, warnings: [] });
 
+  const paper = useCustomPaperStore((s) => s.paper);
   const background = useCustomPaperStore((s) => s.background);
   const category = useCustomPaperStore((s) => s.category);
   const styleByCategory = useCustomPaperStore((s) => s.styleByCategory);
   const settingsByCategory = useCustomPaperStore((s) => s.settingsByCategory);
+  const cropMarks = useCustomPaperStore((s) => s.cropMarks);
+  const printLayoutMode = useCustomPaperStore((s) => s.printLayoutMode);
+  const sizeNotice = useCustomPaperStore((s) => s.sizeNotice);
+  const previousPaperSnapshot = useCustomPaperStore(
+    (s) => s.previousPaperSnapshot,
+  );
 
   const setBackground = useCustomPaperStore((s) => s.setBackground);
   const setCategory = useCustomPaperStore((s) => s.setCategory);
@@ -42,36 +49,57 @@ export function CustomColourPaperWorkspace() {
   const updateCategorySettings = useCustomPaperStore(
     (s) => s.updateCategorySettings,
   );
+  const setPaperSelection = useCustomPaperStore((s) => s.setPaperSelection);
+  const setPaperOrientation = useCustomPaperStore((s) => s.setPaperOrientation);
+  const setCustomPaperSize = useCustomPaperStore((s) => s.setCustomPaperSize);
+  const setDisplayUnit = useCustomPaperStore((s) => s.setDisplayUnit);
+  const setLockSquare = useCustomPaperStore((s) => s.setLockSquare);
+  const setCropMarks = useCustomPaperStore((s) => s.setCropMarks);
+  const setPrintLayoutMode = useCustomPaperStore((s) => s.setPrintLayoutMode);
+  const dismissSizeNotice = useCustomPaperStore((s) => s.dismissSizeNotice);
+  const undoPaperChange = useCustomPaperStore((s) => s.undoPaperChange);
   const resetAll = useCustomPaperStore((s) => s.resetAll);
 
   const config: PaperConfig = useMemo(
     () => ({
+      paper,
       background,
       category,
       styleByCategory,
       settingsByCategory,
     }),
-    [background, category, styleByCategory, settingsByCategory],
+    [paper, background, category, styleByCategory, settingsByCategory],
   );
+
+  const activePage = useMemo(() => resolveCustomPaperPage(config), [config]);
 
   const runExportDirect = async (format: CustomPaperExportFormat) => {
     setExportingFormat(format);
     setExportFeedback({ error: null, warnings: [] });
+    const exportOptions = {
+      cropMarks,
+      printLayoutMode,
+    };
     try {
       if (format === 'svg') {
-        const res = exportPaperToSVG(config);
+        const res = exportPaperToSVG(config, new Date(), exportOptions);
         triggerCustomPaperDownload(res.blob, res.filename);
         if (res.warnings.length > 0) {
           setExportFeedback({ error: null, warnings: res.warnings });
         }
       } else if (format === 'pdf') {
-        const res = await exportPaperToPDF(config);
+        const res = await exportPaperToPDF(config, new Date(), exportOptions);
         triggerCustomPaperDownload(res.blob, res.filename);
         if (res.warnings.length > 0) {
           setExportFeedback({ error: null, warnings: res.warnings });
         }
       } else {
-        const res = await exportPaperToPNG(config, pngDpi);
+        const res = await exportPaperToPNG(
+          config,
+          pngDpi,
+          new Date(),
+          exportOptions,
+        );
         triggerCustomPaperDownload(res.blob, res.filename);
         if (res.warnings.length > 0) {
           setExportFeedback({ error: null, warnings: res.warnings });
@@ -91,7 +119,7 @@ export function CustomColourPaperWorkspace() {
   };
 
   const handleRequestExport = (format: CustomPaperExportFormat) => {
-    const info = getMotifPlacementForConfig(config, A4_PORTRAIT_PAGE);
+    const info = getMotifPlacementForConfig(config, activePage);
     if (info && !info.validation.allPassed) {
       setPendingExportFormat(format);
       setCheckRepeatOpen(true);
@@ -143,10 +171,15 @@ export function CustomColourPaperWorkspace() {
         </div>
       </div>
 
-      {/* Two-panel workspace: left controls, right A4 preview */}
+      {/* Two-panel workspace: left controls, right preview */}
       <div className="flex-1 min-h-0 flex flex-row">
         <CustomPaperControls
           config={config}
+          paperSheet={paper}
+          cropMarks={cropMarks}
+          printLayoutMode={printLayoutMode}
+          sizeNotice={sizeNotice}
+          canUndoPaper={previousPaperSnapshot !== null}
           drawerOpen={drawerOpen}
           exportingFormat={exportingFormat}
           pngDpi={pngDpi}
@@ -154,9 +187,18 @@ export function CustomColourPaperWorkspace() {
           exportWarnings={exportFeedback.warnings}
           onCloseDrawer={() => setDrawerOpen(false)}
           onChangeBackground={setBackground}
+          onSelectPaper={setPaperSelection}
+          onChangeOrientation={setPaperOrientation}
+          onChangeCustomSize={setCustomPaperSize}
+          onChangeDisplayUnit={setDisplayUnit}
+          onToggleLockSquare={setLockSquare}
+          onDismissSizeNotice={dismissSizeNotice}
+          onUndoPaper={undoPaperChange}
           onSelectCategory={setCategory}
           onSelectMotif={selectMotif}
           onUpdateCategorySettings={updateCategorySettings}
+          onChangeCropMarks={setCropMarks}
+          onChangePrintLayoutMode={setPrintLayoutMode}
           onOpenCheckRepeat={() => {
             setPendingExportFormat(null);
             setCheckRepeatOpen(true);

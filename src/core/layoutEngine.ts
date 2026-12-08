@@ -68,6 +68,7 @@ export function resolveSectionGrid(
     };
   }
 
+  const isSquare = Math.abs(printableWidthMm - printableHeightMm) < 0.01;
   let bestCols = 1;
   let bestRows = count;
   let bestScore = Number.POSITIVE_INFINITY;
@@ -78,7 +79,13 @@ export function resolveSectionGrid(
     const secW = printableWidthMm / c;
     const secH = printableHeightMm / r;
     const score = Math.abs(Math.log(secW / secH));
-    if (score < bestScore - 1e-9) {
+    const betterScore = score < bestScore - 1e-9;
+    const squarePreferLandscape =
+      isSquare &&
+      Math.abs(score - bestScore) <= 1e-9 &&
+      c >= r &&
+      bestCols < bestRows;
+    if (betterScore || squarePreferLandscape) {
       bestScore = score;
       bestCols = c;
       bestRows = r;
@@ -90,6 +97,24 @@ export function resolveSectionGrid(
     rows: bestRows,
     primeWarning: null,
     error: null,
+  };
+}
+
+export function isSectionGridUsable(
+  printableWidthMm: number,
+  printableHeightMm: number,
+  copies: CopiesConfig,
+  minSectionSideMm = 20,
+): { usable: boolean; secWidthMm: number; secHeightMm: number } {
+  const grid = resolveSectionGrid(printableWidthMm, printableHeightMm, copies);
+  const secWidthMm = roundMm(printableWidthMm / grid.cols);
+  const secHeightMm = roundMm(printableHeightMm / grid.rows);
+  return {
+    usable:
+      secWidthMm >= minSectionSideMm - 1e-4 &&
+      secHeightMm >= minSectionSideMm - 1e-4,
+    secWidthMm,
+    secHeightMm,
   };
 }
 
@@ -625,7 +650,7 @@ export function buildLayout(
     rows: grid.rows,
     primeWarning: grid.primeWarning,
     placementLimitWarning: anyHitLimit
-      ? `Placement cap reached (20,000 tiles maximum). Tile size was automatically increased to ${fmt(adjustedTileW)} × ${fmt(adjustedTileH)} mm to cover the full sheet without dropping tiles.`
+      ? `Placement cap reached (20,000 tiles maximum). Suggested minimum tile width: ${fmt(adjustedTileW)} mm — tile size automatically scaled to ${fmt(adjustedTileW)} × ${fmt(adjustedTileH)} mm to cover the full sheet without dropping edges.`
       : null,
     error: grid.error,
     sections,

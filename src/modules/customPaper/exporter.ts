@@ -1,16 +1,31 @@
 import DOMPurify from 'dompurify';
 import { jsPDF } from 'jspdf';
 import 'svg2pdf.js';
-import { A4_PORTRAIT_PAGE, buildPaperSVG } from './paperSvg';
+import {
+  PDF_CROP_MARGIN_MM,
+  PageSpec,
+  PrintLayoutMode,
+  addCropMarksToSvg,
+  buildMultiUpA4SVG,
+  computeMultiUpA4Plan,
+  computeSafePngExportPlan,
+  mmToPt,
+  round4Mm,
+} from '../../lib/paperSizes';
+import {
+  A4_PORTRAIT_PAGE,
+  buildPaperSVG,
+  resolveCustomPaperPage,
+} from './paperSvg';
 import { PaperConfig, PatternCategory } from './types';
 
 export type CustomPaperExportFormat = 'svg' | 'pdf' | 'png';
 export type CustomPaperPngDpi = 150 | 300 | 600;
 
-const MM_PER_INCH = 25.4;
-const PT_PER_INCH = 72;
-const MAX_CANVAS_DIM = 8192;
-const MAX_CANVAS_PIXELS = 48_000_000;
+export interface CustomPaperExportOptions {
+  cropMarks?: boolean;
+  printLayoutMode?: PrintLayoutMode;
+}
 
 export interface CustomPaperExportResult {
   blob: Blob;
@@ -23,6 +38,7 @@ export interface CustomPaperExportResult {
     heightPt: number;
     widthPx?: number;
     heightPx?: number;
+    effectiveDpi?: CustomPaperPngDpi;
   };
 }
 
@@ -35,10 +51,14 @@ export function formatCustomPaperDateStamp(date: Date = new Date()): string {
 
 export function buildCustomPaperFilename(
   category: PatternCategory,
+  paperId: string,
   ext: CustomPaperExportFormat,
   date: Date = new Date(),
+  suffix?: string,
 ): string {
-  return `custom-paper-${category}-${formatCustomPaperDateStamp(date)}.${ext}`;
+  const cleanPaper = paperId.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const extra = suffix ? `-${suffix}` : '';
+  return `custom-paper-${category}-${cleanPaper}${extra}-${formatCustomPaperDateStamp(date)}.${ext}`;
 }
 
 export function assertAndSanitisePaperSVG(rawSvg: string): string {
@@ -84,56 +104,83 @@ function flattenSymbolsForPdf(svgRoot: SVGSVGElement): void {
 
   if (symbols.size === 0) return;
 
-  const uses = Array.from(svgRoot.querySelectorAll('use'));
-  for (const useEl of uses) {
-    const href =
-      useEl.getAttribute('href') ?? useEl.getAttribute('xlink:href') ?? '';
-    if (!href.startsWith('#')) continue;
-    const sym = symbols.get(href.slice(1));
-    if (!sym) continue;
+  // Iterate until nested <use> (e.g. multi-up referencing nested motif symbols) are all flattened
+  for (let pass = 0; pass < 4; pass += 1) {
+    const uses = Array.from(svgRoot.querySelectorAll('use'));
+    let replacedAny = false;
+    for (const useEl of uses) {
+      const href =
+        useEl.getAttribute('href') ?? useEl.getAttribute('xlink:href') ?? '';
+      if (!href.startsWith('#')) continue;
+      const sym = symbols.get(href.slice(1));
+      if (!sym) continue;
 
-    const vbParts = (sym.getAttribute('viewBox') ?? '0 0 100 100')
-      .trim()
-      .split(/[\s,]+/)
-      .map(Number);
-    const [vbX, vbY, vbW, vbH] =
-      vbParts.length === 4 && vbParts.every(Number.isFinite)
-        ? vbParts
-        : [0, 0, 100, 100];
+      const vbParts = (sym.getAttribute('viewBox') ?? '0 0 100 100')
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
+      const [vbX, vbY, vbW, vbH] =
+        vbParts.length === 4 && vbParts.every(Number.isFinite)
+          ? vbParts
+          : [0, 0, 100, 100];
 
-    const uX = Number(useEl.getAttribute('x') ?? 0);
-    const uY = Number(useEl.getAttribute('y') ?? 0);
-    const uW = Number(useEl.getAttribute('width') ?? vbW);
-    const uH = Number(useEl.getAttribute('height') ?? vbH);
-    const sx = vbW > 0 ? uW / vbW : 1;
-    const sy = vbH > 0 ? uH / vbH : 1;
+      const uX = Number(useEl.getAttribute('x') ?? 0);
+      const uY = Number(useEl.getAttribute('y') ?? 0);
+      const uW = Number(useEl.getAttribute('width') ?? vbW);
+      const uH = Number(useEl.getAttribute('height') ?? vbH);
+      const sx = vbW > 0 ? uW / vbW : 1;
+      const sy = vbH > 0 ? uH / vbH : 1;
 
-    const existingTransform = useEl.getAttribute('transform');
-    const localTransform = `translate(${uX} ${uY}) scale(${sx} ${sy}) translate(${-vbX} ${-vbY})`;
-    const fullTransform = existingTransform
-      ? `${existingTransform} ${localTransform}`
-      : localTransform;
+      const existingTransform = useEl.getAttribute('transform');
+      const localTransform = `translate(${uX} ${uY}) scale(${sx} ${sy}) translate(${-vbX} ${-vbY})`;
+      const fullTransform = existingTransform
+        ? `${existingTransform} ${localTransform}`
+        : localTransform;
 
-    const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('transform', fullTransform);
-    Array.from(sym.childNodes).forEach((child) => {
-      g.appendChild(child.cloneNode(true));
-    });
+      const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('transform', fullTransform);
+      Array.from(sym.childNodes).forEach((child) => {
+        g.appendChild(child.cloneNode(true));
+      });
 
-    useEl.parentNode?.replaceChild(g, useEl);
+      useEl.parentNode?.replaceChild(g, useEl);
+      replacedAny = true;
+    }
+    if (!replacedAny) break;
   }
 
   symbols.forEach((sym) => sym.parentNode?.removeChild(sym));
 }
 
-export function getA4PointsSize(): { widthPt: number; heightPt: number } {
+export function getPaperPointsSize(page: PageSpec): {
+  widthPt: number;
+  heightPt: number;
+} {
   return {
-    widthPt: Number(
-      ((A4_PORTRAIT_PAGE.widthMm / MM_PER_INCH) * PT_PER_INCH).toFixed(2),
-    ),
-    heightPt: Number(
-      ((A4_PORTRAIT_PAGE.heightMm / MM_PER_INCH) * PT_PER_INCH).toFixed(2),
-    ),
+    widthPt: Number(mmToPt(page.widthMm).toFixed(2)),
+    heightPt: Number(mmToPt(page.heightMm).toFixed(2)),
+  };
+}
+
+export function getA4PointsSize(): { widthPt: number; heightPt: number } {
+  return getPaperPointsSize(A4_PORTRAIT_PAGE);
+}
+
+export function getPaperPngPixelDimensions(
+  page: PageSpec,
+  dpi: CustomPaperPngDpi,
+): {
+  widthPx: number;
+  heightPx: number;
+  effectiveDpi: CustomPaperPngDpi;
+  warnings: string[];
+} {
+  const plan = computeSafePngExportPlan(page, dpi);
+  return {
+    widthPx: plan.widthPx,
+    heightPx: plan.heightPx,
+    effectiveDpi: plan.effectiveDpi,
+    warnings: plan.notice ? [plan.notice] : [],
   };
 }
 
@@ -142,46 +189,97 @@ export function getPngPixelDimensions(dpi: CustomPaperPngDpi): {
   heightPx: number;
   warnings: string[];
 } {
-  let widthPx = Math.round((A4_PORTRAIT_PAGE.widthMm / MM_PER_INCH) * dpi);
-  let heightPx = Math.round((A4_PORTRAIT_PAGE.heightMm / MM_PER_INCH) * dpi);
-  const warnings: string[] = [];
+  const res = getPaperPngPixelDimensions(A4_PORTRAIT_PAGE, dpi);
+  return {
+    widthPx: res.widthPx,
+    heightPx: res.heightPx,
+    warnings: res.warnings,
+  };
+}
 
-  const maxDimScale = Math.min(
-    1,
-    MAX_CANVAS_DIM / widthPx,
-    MAX_CANVAS_DIM / heightPx,
-  );
-  const maxAreaScale = Math.sqrt(
-    Math.min(1, MAX_CANVAS_PIXELS / (widthPx * heightPx)),
-  );
-  const scale = Math.min(maxDimScale, maxAreaScale);
+function resolveExportDocument(
+  config: PaperConfig,
+  options: CustomPaperExportOptions = {},
+): {
+  basePage: PageSpec;
+  exportPage: PageSpec;
+  rawSvg: string;
+  isMultiUp: boolean;
+  hasCropMargin: boolean;
+} {
+  const basePage = resolveCustomPaperPage(config);
+  const singleSvg = buildPaperSVG(config, basePage);
+  const multiUp =
+    options.printLayoutMode === 'multi-up-a4'
+      ? computeMultiUpA4Plan(basePage)
+      : null;
 
-  if (scale < 1) {
-    widthPx = Math.max(1, Math.floor(widthPx * scale));
-    heightPx = Math.max(1, Math.floor(heightPx * scale));
-    warnings.push(
-      `PNG canvas clamped safely to ${widthPx} × ${heightPx} px to stay within browser memory limits.`,
-    );
+  if (multiUp?.eligible) {
+    return {
+      basePage,
+      exportPage: {
+        ...A4_PORTRAIT_PAGE,
+        label: `A4 Multi-up (${multiUp.summaryText})`,
+      },
+      rawSvg: buildMultiUpA4SVG(singleSvg, basePage, multiUp),
+      isMultiUp: true,
+      hasCropMargin: false,
+    };
   }
 
-  return { widthPx, heightPx, warnings };
+  if (options.cropMarks) {
+    const totalW = round4Mm(basePage.widthMm + PDF_CROP_MARGIN_MM * 2);
+    const totalH = round4Mm(basePage.heightMm + PDF_CROP_MARGIN_MM * 2);
+    return {
+      basePage,
+      exportPage: {
+        ...basePage,
+        widthMm: totalW,
+        heightMm: totalH,
+        orientation: totalW > totalH ? 'landscape' : 'portrait',
+      },
+      rawSvg: addCropMarksToSvg(
+        singleSvg,
+        basePage.widthMm,
+        basePage.heightMm,
+        PDF_CROP_MARGIN_MM,
+      ),
+      isMultiUp: false,
+      hasCropMargin: true,
+    };
+  }
+
+  return {
+    basePage,
+    exportPage: basePage,
+    rawSvg: singleSvg,
+    isMultiUp: false,
+    hasCropMargin: false,
+  };
 }
 
 export function exportPaperToSVG(
   config: PaperConfig,
   date: Date = new Date(),
+  options: CustomPaperExportOptions = {},
 ): CustomPaperExportResult {
-  const rawSvg = buildPaperSVG(config, A4_PORTRAIT_PAGE);
-  const safeSvg = assertAndSanitisePaperSVG(rawSvg);
-  const { widthPt, heightPt } = getA4PointsSize();
+  const docSpec = resolveExportDocument(config, options);
+  const safeSvg = assertAndSanitisePaperSVG(docSpec.rawSvg);
+  const { widthPt, heightPt } = getPaperPointsSize(docSpec.exportPage);
 
   return {
     blob: new Blob([safeSvg], { type: 'image/svg+xml;charset=utf-8' }),
-    filename: buildCustomPaperFilename(config.category, 'svg', date),
+    filename: buildCustomPaperFilename(
+      config.category,
+      docSpec.basePage.id,
+      'svg',
+      date,
+      docSpec.isMultiUp ? 'a4-multiup' : undefined,
+    ),
     warnings: [],
     meta: {
-      widthMm: A4_PORTRAIT_PAGE.widthMm,
-      heightMm: A4_PORTRAIT_PAGE.heightMm,
+      widthMm: docSpec.exportPage.widthMm,
+      heightMm: docSpec.exportPage.heightMm,
       widthPt,
       heightPt,
     },
@@ -191,10 +289,29 @@ export function exportPaperToSVG(
 export async function exportPaperToPDF(
   config: PaperConfig,
   date: Date = new Date(),
+  options: CustomPaperExportOptions = {},
 ): Promise<CustomPaperExportResult> {
-  const rawSvg = buildPaperSVG(config, A4_PORTRAIT_PAGE);
+  const basePage = resolveCustomPaperPage(config);
+  const multiUp =
+    options.printLayoutMode === 'multi-up-a4'
+      ? computeMultiUpA4Plan(basePage)
+      : null;
+
+  const singleSvg = buildPaperSVG(config, basePage);
+  const isMultiUp = Boolean(multiUp?.eligible);
+  const addCrop = !isMultiUp && Boolean(options.cropMarks);
+  const cropPad = addCrop ? PDF_CROP_MARGIN_MM : 0;
+
+  const targetPage: PageSpec = isMultiUp
+    ? A4_PORTRAIT_PAGE
+    : basePage;
+  const pdfW = round4Mm(targetPage.widthMm + cropPad * 2);
+  const pdfH = round4Mm(targetPage.heightMm + cropPad * 2);
+
+  const rawSvg = isMultiUp && multiUp
+    ? buildMultiUpA4SVG(singleSvg, basePage, multiUp)
+    : singleSvg;
   const safeSvg = assertAndSanitisePaperSVG(rawSvg);
-  const { widthPt, heightPt } = getA4PointsSize();
 
   const parser = new DOMParser();
   const doc = parser.parseFromString(safeSvg, 'image/svg+xml');
@@ -206,27 +323,59 @@ export async function exportPaperToPDF(
   flattenSymbolsForPdf(svgEl);
 
   const pdf = new jsPDF({
-    orientation: 'portrait',
-    unit: 'pt',
-    format: [widthPt, heightPt],
+    orientation: pdfW > pdfH ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: [pdfW, pdfH],
     compress: false,
   });
 
   await pdf.svg(svgEl, {
-    x: 0,
-    y: 0,
-    width: widthPt,
-    height: heightPt,
+    x: cropPad,
+    y: cropPad,
+    width: targetPage.widthMm,
+    height: targetPage.heightMm,
   });
+
+  if (addCrop) {
+    const x1 = cropPad;
+    const y1 = cropPad;
+    const x2 = round4Mm(cropPad + targetPage.widthMm);
+    const y2 = round4Mm(cropPad + targetPage.heightMm);
+    const gap = 1.5;
+    const len = cropPad - 2.5;
+    pdf.setDrawColor(38, 32, 39);
+    pdf.setLineWidth(0.25);
+    // Top-left
+    pdf.line(x1 - gap - len, y1, x1 - gap, y1);
+    pdf.line(x1, y1 - gap - len, x1, y1 - gap);
+    // Top-right
+    pdf.line(x2 + gap, y1, x2 + gap + len, y1);
+    pdf.line(x2, y1 - gap - len, x2, y1 - gap);
+    // Bottom-left
+    pdf.line(x1 - gap - len, y2, x1 - gap, y2);
+    pdf.line(x1, y2 + gap, x1, y2 + gap + len);
+    // Bottom-right
+    pdf.line(x2 + gap, y2, x2 + gap + len, y2);
+    pdf.line(x2, y2 + gap, x2, y2 + gap + len);
+  }
+
+  const widthPt = Number(mmToPt(pdfW).toFixed(2));
+  const heightPt = Number(mmToPt(pdfH).toFixed(2));
 
   const blob = pdf.output('blob');
   return {
     blob,
-    filename: buildCustomPaperFilename(config.category, 'pdf', date),
+    filename: buildCustomPaperFilename(
+      config.category,
+      basePage.id,
+      'pdf',
+      date,
+      isMultiUp ? 'a4-multiup' : undefined,
+    ),
     warnings: [],
     meta: {
-      widthMm: A4_PORTRAIT_PAGE.widthMm,
-      heightMm: A4_PORTRAIT_PAGE.heightMm,
+      widthMm: pdfW,
+      heightMm: pdfH,
       widthPt,
       heightPt,
     },
@@ -237,11 +386,13 @@ export async function exportPaperToPNG(
   config: PaperConfig,
   dpi: CustomPaperPngDpi = 300,
   date: Date = new Date(),
+  options: CustomPaperExportOptions = {},
 ): Promise<CustomPaperExportResult> {
-  const rawSvg = buildPaperSVG(config, A4_PORTRAIT_PAGE);
-  const safeSvg = assertAndSanitisePaperSVG(rawSvg);
-  const { widthPt, heightPt } = getA4PointsSize();
-  const { widthPx, heightPx, warnings } = getPngPixelDimensions(dpi);
+  const docSpec = resolveExportDocument(config, options);
+  const safeSvg = assertAndSanitisePaperSVG(docSpec.rawSvg);
+  const { widthPt, heightPt } = getPaperPointsSize(docSpec.exportPage);
+  const { widthPx, heightPx, effectiveDpi, warnings } =
+    getPaperPngPixelDimensions(docSpec.exportPage, dpi);
 
   const svgForRaster = safeSvg.replace(/<svg([^>]*)>/, (_full, attrs: string) => {
     const updated = attrs
@@ -282,15 +433,22 @@ export async function exportPaperToPNG(
 
     return {
       blob: pngBlob,
-      filename: buildCustomPaperFilename(config.category, 'png', date),
+      filename: buildCustomPaperFilename(
+        config.category,
+        docSpec.basePage.id,
+        'png',
+        date,
+        docSpec.isMultiUp ? 'a4-multiup' : undefined,
+      ),
       warnings,
       meta: {
-        widthMm: A4_PORTRAIT_PAGE.widthMm,
-        heightMm: A4_PORTRAIT_PAGE.heightMm,
+        widthMm: docSpec.exportPage.widthMm,
+        heightMm: docSpec.exportPage.heightMm,
         widthPt,
         heightPt,
         widthPx,
         heightPx,
+        effectiveDpi,
       },
     };
   } finally {

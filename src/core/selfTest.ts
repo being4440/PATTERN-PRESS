@@ -11,11 +11,16 @@ import {
   saveCustomPalettes,
   validatePaletteDraft,
 } from './colourEditor';
-import { exportLayoutToPDF, exportLayoutToSVG } from './exporter';
+import {
+  buildPatternExportFilename,
+  exportLayoutToPDF,
+  exportLayoutToSVG,
+} from './exporter';
 import {
   MAX_TOTAL_PLACEMENTS,
   buildLayout,
   buildLayoutSVG,
+  isSectionGridUsable,
   resolveSectionGrid,
 } from './layoutEngine';
 import {
@@ -35,7 +40,31 @@ import {
   TilePlacement,
   TileSource,
 } from './types';
+import {
+  PAPER_SIZE_REGISTRY,
+  addCropMarksToSvg,
+  buildMultiUpA4SVG,
+  computeMultiUpA4Plan,
+  computeSafePngExportPlan,
+  formatSize,
+  mmToPt,
+  mmToPx,
+  resolvePage,
+  validateCustomDimensionInput,
+} from '../lib/paperSizes';
 import { createDefaultConfig, usePatternStore } from '../store/usePatternStore';
+
+const BASELINE_PR_A4_LEN = 6924;
+const BASELINE_PR_A4_SHA256 =
+  '7dc7bfd84e23b5b4452a329cd2307c3408d635ac58adbe680c0614acf62443fa';
+
+async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 function pointInPlacement(
   px: number,
@@ -60,6 +89,21 @@ function allPointsCovered(
   placements: Array<Pick<TilePlacement, 'xMm' | 'yMm' | 'widthMm' | 'heightMm' | 'rotationDeg'>>,
 ): boolean {
   return pts.every(([x, y]) => placements.some((p) => pointInPlacement(x, y, p)));
+}
+
+function makeLiteralSquareSource(): TileSource {
+  return {
+    filename: 'test-square.svg',
+    kind: 'svg',
+    width: 100,
+    height: 100,
+    aspect: 1,
+    viewBox: { minX: 0, minY: 0, width: 100, height: 100 },
+    innerMarkup: '<circle cx="50" cy="50" r="40" fill="#8771BC"/>',
+    svgMarkup:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#8771BC"/></svg>',
+    fileSizeBytes: 120,
+  };
 }
 
 function makeTestSquareSource(): TileSource {
@@ -1275,6 +1319,483 @@ export const SELF_TESTS: SelfTestCase[] = [
         passed,
         expected: 'Corrupt JSON returns [], throwing storage sets storageBlocked=true',
         actual: `corruptLen=${corrupt.palettes.length}, invalidLen=${invalidShape.palettes.length}, blockedFlag=${blocked.storageBlocked}`,
+      };
+    },
+  },
+
+  // PHASE PATCH — Multiple Paper Sizes
+  {
+    id: 'pp-1-registry-exact-mm',
+    phase: 'Paper Sizes',
+    name: 'Registry has A0–A6, US Letter/Legal/Tabloid, Origami 6/15/21 cm in exact mm',
+    run: (): SelfTestResult => {
+      const expected: Array<[PaperPresetId, number, number]> = [
+        ['a0', 841, 1189],
+        ['a1', 594, 841],
+        ['a2', 420, 594],
+        ['a3', 297, 420],
+        ['a4', 210, 297],
+        ['a5', 148, 210],
+        ['a6', 105, 148],
+        ['letter', 215.9, 279.4],
+        ['legal', 215.9, 355.6],
+        ['tabloid', 279.4, 431.8],
+        ['origami6cm', 60, 60],
+        ['origami15cm', 150, 150],
+        ['origami21cm', 210, 210],
+      ];
+      const bad: string[] = [];
+      for (const [id, w, h] of expected) {
+        const entry = PAPER_SIZE_REGISTRY.find((p) => p.id === id);
+        if (!entry || entry.widthMm !== w || entry.heightMm !== h) {
+          bad.push(`${id}=${entry?.widthMm}×${entry?.heightMm}`);
+        }
+      }
+      const passed = bad.length === 0;
+      return {
+        id: 'pp-1-registry-exact-mm',
+        phase: 'Paper Sizes',
+        name: 'Registry has A0–A6, US Letter/Legal/Tabloid, Origami 6/15/21 cm in exact mm',
+        passed,
+        expected: 'All 13 standard presets match exact mm with zero rounding',
+        actual: passed ? 'All 13 presets exact' : `Mismatches: ${bad.join(', ')}`,
+      };
+    },
+  },
+  {
+    id: 'pp-2-a4-byte-identical',
+    phase: 'Paper Sizes',
+    name: 'A4 regression: Pattern Repeater A4 SVG is byte-identical to pre-patch baseline',
+    run: async (): Promise<SelfTestResult> => {
+      const literalSquareSrc = makeLiteralSquareSource();
+      const cfg = createDefaultConfig(literalSquareSrc);
+      const svg = buildLayoutSVG(
+        buildLayout(cfg, literalSquareSrc),
+        literalSquareSrc,
+        cfg.colourMap,
+        { includeGuides: true },
+      );
+      const hash = await sha256Hex(svg);
+      const passed =
+        svg.length === BASELINE_PR_A4_LEN && hash === BASELINE_PR_A4_SHA256;
+      return {
+        id: 'pp-2-a4-byte-identical',
+        phase: 'Paper Sizes',
+        name: 'A4 regression: Pattern Repeater A4 SVG is byte-identical to pre-patch baseline',
+        passed,
+        expected: `len=${BASELINE_PR_A4_LEN}, sha256=${BASELINE_PR_A4_SHA256.slice(0, 12)}…`,
+        actual: `len=${svg.length}, sha256=${hash.slice(0, 12)}…`,
+      };
+    },
+  },
+  {
+    id: 'pp-3-export-dimensions-all-sizes',
+    phase: 'Paper Sizes',
+    name: 'All papers export exact mm SVG, exact pt PDF, exact 300 DPI PNG, crop marks & multi-up A4',
+    run: (): SelfTestResult => {
+      const src = makeLiteralSquareSource();
+      const ids = PAPER_SIZE_REGISTRY.filter((p) => p.id !== 'custom').map(
+        (p) => p.id,
+      );
+      const badSvg: string[] = [];
+      for (const id of ids) {
+        const cfg = createDefaultConfig(src);
+        cfg.paper.preset = id;
+        const page = resolvePage(id, 'portrait');
+        const svg = buildLayoutSVG(buildLayout(cfg, src), src, cfg.colourMap);
+        const ok =
+          svg.includes(`width="${page.widthMm}mm"`) &&
+          svg.includes(`height="${page.heightMm}mm"`) &&
+          svg.includes(`viewBox="0 0 ${page.widthMm} ${page.heightMm}"`);
+        if (!ok) badSvg.push(id);
+      }
+
+      const ptA3 = [Number(mmToPt(297).toFixed(2)), Number(mmToPt(420).toFixed(2))];
+      const ptOrig15 = [
+        Number(mmToPt(150).toFixed(2)),
+        Number(mmToPt(150).toFixed(2)),
+      ];
+      const pxA3 = [mmToPx(297, 300), mmToPx(420, 300)];
+      const pxOrig15 = [mmToPx(150, 300), mmToPx(150, 300)];
+      const pxOrig6 = [mmToPx(60, 300), mmToPx(60, 300)];
+
+      const a0CapPlan = computeSafePngExportPlan(resolvePage('a0', 'portrait'), 600);
+      const a1CapPlan = computeSafePngExportPlan(resolvePage('a1', 'portrait'), 600);
+      const a0CapOk =
+        a0CapPlan.wasLowered &&
+        a0CapPlan.effectiveDpi === 150 &&
+        a0CapPlan.widthPx * a0CapPlan.heightPx <= 100_000_000 &&
+        a1CapPlan.wasLowered &&
+        a1CapPlan.effectiveDpi === 300;
+
+      const orig6Spec = resolvePage('origami6cm', 'portrait');
+      const multiUpPlan = computeMultiUpA4Plan(orig6Spec);
+      const baseSvg6 = buildLayoutSVG(
+        buildLayout(
+          {
+            ...createDefaultConfig(src),
+            paper: {
+              ...createDefaultConfig(src).paper,
+              preset: 'origami6cm',
+            },
+          },
+          src,
+        ),
+        src,
+      );
+      const multiUpSvg = buildMultiUpA4SVG(baseSvg6, orig6Spec, multiUpPlan);
+      const multiUpOk =
+        multiUpPlan.eligible &&
+        multiUpPlan.count === 12 &&
+        multiUpPlan.cols === 3 &&
+        multiUpPlan.rows === 4 &&
+        multiUpSvg.includes('width="210mm" height="297mm"') &&
+        (multiUpSvg.match(/<use href="#pp-multiup-sheet"/g) ?? []).length === 12;
+
+      const cropSvg = addCropMarksToSvg(baseSvg6, 60, 60, 8);
+      const cropOk =
+        cropSvg.includes('width="76mm" height="76mm"') &&
+        cropSvg.includes('id="crop-marks"');
+
+      const fixedDate = new Date(2026, 11, 8);
+      const fnameOk =
+        buildPatternExportFilename('origami15cm', 'pdf', { date: fixedDate }) ===
+        'pattern-origami15cm-20261208.pdf';
+
+      const passed =
+        badSvg.length === 0 &&
+        ptA3[0] === 841.89 &&
+        ptA3[1] === 1190.55 &&
+        ptOrig15[0] === 425.2 &&
+        ptOrig15[1] === 425.2 &&
+        pxA3[0] === 3508 &&
+        pxA3[1] === 4961 &&
+        pxOrig15[0] === 1772 &&
+        pxOrig15[1] === 1772 &&
+        pxOrig6[0] === 709 &&
+        pxOrig6[1] === 709 &&
+        a0CapOk &&
+        multiUpOk &&
+        cropOk &&
+        fnameOk;
+
+      return {
+        id: 'pp-3-export-dimensions-all-sizes',
+        phase: 'Paper Sizes',
+        name: 'All papers export exact mm SVG, exact pt PDF, exact 300 DPI PNG, crop marks & multi-up A4',
+        passed,
+        expected: 'All SVGs exact mm, A3=3508×4961px, Orig15=1772×1772px, Orig6=709×709px, A0 capped, 12-up A4',
+        actual: `badSvg=${badSvg.length}, pxA3=${pxA3.join('×')}, a0Dpi=${a0CapPlan.effectiveDpi}, multiUp=${multiUpPlan.count}, cropOk=${cropOk}`,
+      };
+    },
+  },
+  {
+    id: 'pp-4-origami-square-lock',
+    phase: 'Paper Sizes',
+    name: 'Square origami presets (6/15/21 cm) keep equal sides even with landscape orientation',
+    run: (): SelfTestResult => {
+      const sqIds: PaperPresetId[] = ['origami6cm', 'origami15cm', 'origami21cm'];
+      const ok = sqIds.every((id) => {
+        const p = resolvePage(id, 'landscape');
+        return p.isSquare && p.widthMm === p.heightMm;
+      });
+      return {
+        id: 'pp-4-origami-square-lock',
+        phase: 'Paper Sizes',
+        name: 'Square origami presets (6/15/21 cm) keep equal sides even with landscape orientation',
+        passed: ok,
+        expected: 'All 3 origami presets report isSquare=true and widthMm === heightMm',
+        actual: `ok=${ok}`,
+      };
+    },
+  },
+  {
+    id: 'pp-5-tile-preservation-a4-a3-a5',
+    phase: 'Paper Sizes',
+    name: 'Tile size 35 mm stays unchanged when switching A4 → A3 → A5',
+    run: (): SelfTestResult => {
+      const prev = usePatternStore.getState();
+      let ok = false;
+      let widths: number[] = [];
+      try {
+        usePatternStore.getState().resetAll();
+        usePatternStore.getState().updatePaper({ preset: 'a3' });
+        const wA3 = usePatternStore.getState().config.tile.widthMm;
+        usePatternStore.getState().updatePaper({ preset: 'a5' });
+        const wA5 = usePatternStore.getState().config.tile.widthMm;
+        widths = [wA3, wA5];
+        ok = wA3 === 35 && wA5 === 35;
+      } finally {
+        usePatternStore.setState({
+          source: prev.source,
+          config: prev.config,
+          history: prev.history,
+          sizeNotice: prev.sizeNotice,
+        });
+      }
+      return {
+        id: 'pp-5-tile-preservation-a4-a3-a5',
+        phase: 'Paper Sizes',
+        name: 'Tile size 35 mm stays unchanged when switching A4 → A3 → A5',
+        passed: ok,
+        expected: '35 mm preserved on both A3 and A5',
+        actual: `widths=[${widths.join(', ')}]`,
+      };
+    },
+  },
+  {
+    id: 'pp-6-store-clamp-and-undo',
+    phase: 'Paper Sizes',
+    name: 'A4 (35 mm tile) → Origami 6×6 cm clamps tile to 30 mm with notice; single Undo restores both',
+    run: (): SelfTestResult => {
+      const prev = usePatternStore.getState();
+      let clampedW = 0;
+      let notice: string | null = null;
+      let undoW = 0;
+      let undoPreset: PaperPresetId = 'custom';
+      try {
+        usePatternStore.getState().resetAll();
+        usePatternStore.getState().updatePaper({ preset: 'origami6cm' });
+        const stAfter = usePatternStore.getState();
+        clampedW = stAfter.config.tile.widthMm;
+        notice = stAfter.sizeNotice;
+
+        usePatternStore.getState().undo();
+        const stUndo = usePatternStore.getState();
+        undoW = stUndo.config.tile.widthMm;
+        undoPreset = stUndo.config.paper.preset;
+      } finally {
+        usePatternStore.setState({
+          source: prev.source,
+          config: prev.config,
+          history: prev.history,
+          sizeNotice: prev.sizeNotice,
+          printLayoutMode: prev.printLayoutMode,
+        });
+      }
+      const passed =
+        clampedW === 30 &&
+        Boolean(notice && notice.includes('30')) &&
+        undoPreset === 'a4' &&
+        undoW === 35;
+      return {
+        id: 'pp-6-store-clamp-and-undo',
+        phase: 'Paper Sizes',
+        name: 'A4 (35 mm tile) → Origami 6×6 cm clamps tile to 30 mm with notice; single Undo restores both',
+        passed,
+        expected: 'Clamped to 30 mm with notice; Undo restores A4 & 35 mm',
+        actual: `clamped=${clampedW}, notice="${notice ?? ''}", undo=${undoPreset}@${undoW}mm`,
+      };
+    },
+  },
+  {
+    id: 'pp-7-a3-rotated-halfdrop-coverage',
+    phase: 'Paper Sizes',
+    name: 'A3 portrait with 30° rotated half-drop tiles covers all 4 corners cleanly',
+    run: (): SelfTestResult => {
+      const src = makeLiteralSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.paper.preset = 'a3';
+      cfg.tile.repeatMode = 'half-drop';
+      cfg.tile.rotationDeg = 30;
+      const layout = buildLayout(cfg, src);
+      const corners: Array<[number, number]> = [
+        [0, 0],
+        [297, 0],
+        [0, 420],
+        [297, 420],
+      ];
+      const passed = allPointsCovered(corners, layout.sections[0].placements);
+      return {
+        id: 'pp-7-a3-rotated-halfdrop-coverage',
+        phase: 'Paper Sizes',
+        name: 'A3 portrait with 30° rotated half-drop tiles covers all 4 corners cleanly',
+        passed,
+        expected: 'All 4 A3 corners covered',
+        actual: passed
+          ? `Covered (${layout.sections[0].placements.length} tiles)`
+          : 'Missing corner coverage',
+      };
+    },
+  },
+  {
+    id: 'pp-9-copies-per-sheet-sizes',
+    phase: 'Paper Sizes',
+    name: 'Copies grid adapts to A3, square Origami (cols ≥ rows) & disables < 20 mm sections',
+    run: (): SelfTestResult => {
+      const a3Eight = resolveSectionGrid(297, 420, {
+        count: 8,
+        gridMode: 'auto',
+        manualCols: 1,
+        manualRows: 1,
+      });
+      const a3DimsOk =
+        a3Eight.cols === 2 &&
+        a3Eight.rows === 4 &&
+        297 / a3Eight.cols === 148.5 &&
+        420 / a3Eight.rows === 105;
+
+      const sqFour = resolveSectionGrid(150, 150, {
+        count: 4,
+        gridMode: 'auto',
+        manualCols: 1,
+        manualRows: 1,
+      });
+      const sqSix = resolveSectionGrid(150, 150, {
+        count: 6,
+        gridMode: 'auto',
+        manualCols: 1,
+        manualRows: 1,
+      });
+      const sqOk =
+        sqFour.cols === 2 &&
+        sqFour.rows === 2 &&
+        sqSix.cols === 3 &&
+        sqSix.rows === 2;
+
+      const orig6Eight = isSectionGridUsable(
+        60,
+        60,
+        { count: 8, gridMode: 'auto', manualCols: 1, manualRows: 1 },
+        20,
+      );
+      const orig6Four = isSectionGridUsable(
+        60,
+        60,
+        { count: 4, gridMode: 'auto', manualCols: 1, manualRows: 1 },
+        20,
+      );
+      const disabledOk = !orig6Eight.usable && orig6Four.usable;
+      const passed = a3DimsOk && sqOk && disabledOk;
+      return {
+        id: 'pp-9-copies-per-sheet-sizes',
+        phase: 'Paper Sizes',
+        name: 'Copies grid adapts to A3, square Origami (cols ≥ rows) & disables < 20 mm sections',
+        passed,
+        expected: 'A3 1/8=2×4 (148.5×105); sq 4→2×2, 6→3×2; Origami 6×6 1/8 unusable',
+        actual: `a3=${a3Eight.cols}×${a3Eight.rows}, sq=${sqFour.cols}×${sqFour.rows}/${sqSix.cols}×${sqSix.rows}, orig6(8)=${orig6Eight.usable}`,
+      };
+    },
+  },
+  {
+    id: 'pp-10-custom-input-validation',
+    phase: 'Paper Sizes',
+    name: 'Custom paper input validation rejects 0, -5, abc, 20, 2000 and accepts 148.5 mm',
+    run: (): SelfTestResult => {
+      const invalids = ['0', '-5', 'abc', '20', '2000', ''].map((raw) =>
+        validateCustomDimensionInput(raw, 'mm'),
+      );
+      const valid = validateCustomDimensionInput('148.5', 'mm');
+      const sqPage = resolvePage('custom', 'portrait', {
+        widthMm: 148.5,
+        heightMm: 148.5,
+      });
+      const passed =
+        invalids.every((r) => !r.valid && r.error !== null) &&
+        valid.valid &&
+        valid.valueMm === 148.5 &&
+        sqPage.isSquare;
+      return {
+        id: 'pp-10-custom-input-validation',
+        phase: 'Paper Sizes',
+        name: 'Custom paper input validation rejects 0, -5, abc, 20, 2000 and accepts 148.5 mm',
+        passed,
+        expected: 'Rejects all invalid bounds/text; accepts 148.5 mm; square lock valid',
+        actual: `allInvalidRejected=${invalids.every((r) => !r.valid)}, 148.5=${valid.valueMm}, sq=${sqPage.isSquare}`,
+      };
+    },
+  },
+  {
+    id: 'pp-11-unit-toggle-display-only',
+    phase: 'Paper Sizes',
+    name: 'Unit toggle (mm / cm / inch) formats display labels without altering internal mm',
+    run: (): SelfTestResult => {
+      const page = resolvePage('origami15cm', 'portrait');
+      const mmStr = formatSize(page, 'mm', true);
+      const cmStr = formatSize(page, 'cm', true);
+      const inStr = formatSize(page, 'inch', true);
+      const passed =
+        page.widthMm === 150 &&
+        page.heightMm === 150 &&
+        mmStr.includes('150 × 150 mm') &&
+        mmStr.includes('Square sheet') &&
+        cmStr.includes('15 × 15 cm') &&
+        inStr.includes('5.91 × 5.91 in');
+      return {
+        id: 'pp-11-unit-toggle-display-only',
+        phase: 'Paper Sizes',
+        name: 'Unit toggle (mm / cm / inch) formats display labels without altering internal mm',
+        passed,
+        expected: '150×150 mm == 15×15 cm == 5.91×5.91 in, internal widthMm=150 untouched',
+        actual: `mm="${mmStr}", cm="${cmStr}", in="${inStr}"`,
+      };
+    },
+  },
+  {
+    id: 'pp-12-a0-20k-cap-coverage',
+    phase: 'Paper Sizes',
+    name: 'Tiny 5 mm tile on A0 hits 20,000 cap cleanly with minimum width hint & full 4-corner coverage',
+    run: (): SelfTestResult => {
+      const src = makeLiteralSquareSource();
+      const cfg = createDefaultConfig(src);
+      cfg.paper.preset = 'a0';
+      cfg.tile.widthMm = 5;
+      cfg.tile.heightMm = 5;
+      const layout = buildLayout(cfg, src);
+      const sec = layout.sections[0];
+      const corners: Array<[number, number]> = [
+        [0, 0],
+        [841, 0],
+        [0, 1189],
+        [841, 1189],
+      ];
+      const covered = allPointsCovered(corners, sec.placements);
+      const passed =
+        sec.placements.length <= MAX_TOTAL_PLACEMENTS &&
+        sec.placements.length > 0 &&
+        Boolean(
+          layout.placementLimitWarning?.includes('Suggested minimum tile width:'),
+        ) &&
+        covered;
+      return {
+        id: 'pp-12-a0-20k-cap-coverage',
+        phase: 'Paper Sizes',
+        name: 'Tiny 5 mm tile on A0 hits 20,000 cap cleanly with minimum width hint & full 4-corner coverage',
+        passed,
+        expected: '<= 20000 placements, suggested min tile warning, all 4 A0 corners covered',
+        actual: `${sec.placements.length} tiles (tile ${sec.tileWidthMm} mm), covered=${covered}`,
+      };
+    },
+  },
+  {
+    id: 'pp-13-determinism-all-papers',
+    phase: 'Paper Sizes',
+    name: 'Determinism holds across every registered paper size preset',
+    run: (): SelfTestResult => {
+      const src = makeLiteralSquareSource();
+      const ids = PAPER_SIZE_REGISTRY.filter((p) => p.id !== 'custom').map(
+        (p) => p.id,
+      );
+      const failed: string[] = [];
+      for (const id of ids) {
+        const cfg = createDefaultConfig(src);
+        cfg.paper.preset = id;
+        const svg1 = buildLayoutSVG(buildLayout(cfg, src), src, cfg.colourMap);
+        const svg2 = buildLayoutSVG(buildLayout(cfg, src), src, cfg.colourMap);
+        if (svg1 !== svg2 || svg1.length < 100) {
+          failed.push(id);
+        }
+      }
+      const passed = failed.length === 0;
+      return {
+        id: 'pp-13-determinism-all-papers',
+        phase: 'Paper Sizes',
+        name: 'Determinism holds across every registered paper size preset',
+        passed,
+        expected: `${ids.length}/${ids.length} paper sizes identical across runs`,
+        actual: passed
+          ? `All ${ids.length} paper sizes deterministic`
+          : `Failed: ${failed.join(', ')}`,
       };
     },
   },

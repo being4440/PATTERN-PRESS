@@ -1,3 +1,4 @@
+import { getMaxMotifOrTileSizeMm } from '../../../lib/paperSizes';
 import { normalizeHexStrict } from '../colourUtils';
 import {
   ChecksSettings,
@@ -67,7 +68,8 @@ export const checksGenerator: PatternGenerator<ChecksSettings> = {
   generate(settings: ChecksSettings, page: PageSpec): SVGFragment {
     const primary = normalizeHexStrict(settings.primaryColour) ?? '#8771BC';
     const secondary = normalizeHexStrict(settings.secondaryColour) ?? '#F4C2D0';
-    const size = round4(Math.max(2, Math.min(60, settings.sizeMm)));
+    const maxCheckSize = Math.max(2, getMaxMotifOrTileSizeMm(page));
+    const size = round4(Math.max(2, Math.min(maxCheckSize, settings.sizeMm)));
     const balance = Math.max(10, Math.min(90, settings.colourBalancePct));
 
     // Anchor cell (0,0) centred at page centre so left/right and top/bottom partial edges are equal

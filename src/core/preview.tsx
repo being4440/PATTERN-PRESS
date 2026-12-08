@@ -1,4 +1,4 @@
-import { Maximize2, Minus, Plus } from 'lucide-react';
+import { Maximize2, Minus, Plus, Ruler } from 'lucide-react';
 import {
   MouseEvent as ReactMouseEvent,
   useCallback,
@@ -7,8 +7,9 @@ import {
   useRef,
   useState,
 } from 'react';
+import { TRUE_SIZE_PX_PER_MM, formatSize } from '../lib/paperSizes';
 import { buildLayoutSVG } from './layoutEngine';
-import { formatMm } from './paper';
+import { formatMm, resolveActivePaperSpec } from './paper';
 import { LayoutModel, PatternConfig, TileSource } from './types';
 
 interface PreviewCanvasProps {
@@ -17,6 +18,16 @@ interface PreviewCanvasProps {
   config: PatternConfig;
   showRepeatBoundaries: boolean;
   showCuttingGuides: boolean;
+}
+
+const MIN_PHYSICAL_ZOOM = 0.08;
+const MAX_PHYSICAL_ZOOM = 8;
+
+function clampZoom(z: number): number {
+  return Math.min(
+    MAX_PHYSICAL_ZOOM,
+    Math.max(MIN_PHYSICAL_ZOOM, Math.round(z * 1000) / 1000),
+  );
 }
 
 export function PreviewCanvas({
@@ -28,7 +39,8 @@ export function PreviewCanvas({
 }: PreviewCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 800, height: 640 });
-  const [zoomMultiplier, setZoomMultiplier] = useState(1);
+  const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');
+  const [manualScale, setManualScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(
@@ -89,12 +101,39 @@ export function PreviewCanvas({
     return { width, height };
   }, [viewportSize.width, viewportSize.height, layoutModel.pageWidthMm, layoutModel.pageHeightMm]);
 
+  const trueWidthPx = layoutModel.pageWidthMm * TRUE_SIZE_PX_PER_MM;
+  const trueHeightPx = layoutModel.pageHeightMm * TRUE_SIZE_PX_PER_MM;
+  const fitScale = trueWidthPx > 0 ? fitSheetDims.width / trueWidthPx : 1;
+  const effectiveScale = zoomMode === 'fit' ? fitScale : manualScale;
+
+  const renderedWidth =
+    zoomMode === 'fit' ? fitSheetDims.width : trueWidthPx * effectiveScale;
+  const renderedHeight =
+    zoomMode === 'fit' ? fitSheetDims.height : trueHeightPx * effectiveScale;
+  const zoomPct = Math.round(effectiveScale * 100);
+  const isTrueSize = zoomMode === 'manual' && Math.abs(effectiveScale - 1) < 0.005;
+
   const handleFitToScreen = useCallback(() => {
-    setZoomMultiplier(1);
+    setZoomMode('fit');
     setPan({ x: 0, y: 0 });
   }, []);
 
-  const clampZoom = (z: number) => Math.min(6, Math.max(0.25, Math.round(z * 100) / 100));
+  const handleTrueSize = useCallback(() => {
+    setZoomMode('manual');
+    setManualScale(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const adjustZoomBy = useCallback(
+    (factor: number) => {
+      setZoomMode('manual');
+      setManualScale((prev) => {
+        const base = zoomMode === 'fit' ? fitScale : prev;
+        return clampZoom(base * factor);
+      });
+    },
+    [zoomMode, fitScale],
+  );
 
   // Ctrl + scroll zoom
   useEffect(() => {
@@ -103,13 +142,13 @@ export function PreviewCanvas({
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.12 : 0.89;
-        setZoomMultiplier((prev) => clampZoom(prev * factor));
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        adjustZoomBy(factor);
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [adjustZoomBy]);
 
   const handleMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -143,16 +182,10 @@ export function PreviewCanvas({
     };
   }, [isPanning]);
 
-  const orientationLabel =
-    Math.abs(layoutModel.pageWidthMm - layoutModel.pageHeightMm) < 0.01
-      ? 'Square'
-      : layoutModel.pageWidthMm > layoutModel.pageHeightMm
-        ? 'Landscape'
-        : 'Portrait';
-
-  const dimensionsLabel = `${formatMm(layoutModel.pageWidthMm)} × ${formatMm(layoutModel.pageHeightMm)} mm`;
-  const renderedWidth = fitSheetDims.width * zoomMultiplier;
-  const renderedHeight = fitSheetDims.height * zoomMultiplier;
+  const pageSpec = useMemo(() => resolveActivePaperSpec(config.paper), [config.paper]);
+  const displayUnit = config.paper.displayUnit ?? 'mm';
+  const persistentPageLabel = formatSize(pageSpec, displayUnit, true);
+  const shortDimensionsLabel = formatSize(pageSpec, displayUnit, false);
 
   return (
     <div className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-linen">
@@ -178,7 +211,7 @@ export function PreviewCanvas({
             {svgBlobUrl && (
               <img
                 src={svgBlobUrl}
-                alt={`Pattern sheet preview (${dimensionsLabel})`}
+                alt={`Pattern sheet preview (${persistentPageLabel})`}
                 draggable={false}
                 className="block w-full h-full pointer-events-none select-none"
               />
@@ -193,20 +226,18 @@ export function PreviewCanvas({
                   </p>
                   <p className="text-xs text-ink-muted leading-relaxed">
                     Upload an SVG, PNG, JPEG, or WebP file in the left panel to populate this{' '}
-                    <span className="font-mono tabular-nums">{dimensionsLabel}</span> sheet.
+                    <span className="font-mono tabular-nums">{shortDimensionsLabel}</span> sheet.
                   </p>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Exact Dimensions & Orientation Label directly beneath the paper */}
-          <div className="mt-2.5 flex items-center justify-center gap-2 text-xs text-ink-muted pointer-events-none">
+          {/* Exact Dimensions, Paper Name & Orientation Label directly beneath the paper */}
+          <div className="mt-2.5 flex items-center justify-center gap-2 text-xs text-ink-muted pointer-events-none whitespace-nowrap">
             <span className="font-mono tabular-nums font-medium text-ink">
-              {dimensionsLabel}
+              {persistentPageLabel}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>{orientationLabel}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               {layoutModel.cols}×{layoutModel.rows} grid
@@ -218,11 +249,11 @@ export function PreviewCanvas({
       {/* Bottom Canvas Zoom & Fit Controls */}
       <div className="shrink-0 h-11 px-4 bg-paper/90 border-t border-border-soft flex items-center justify-between gap-4 text-xs">
         <div className="flex items-center gap-2 text-ink-muted min-w-0 truncate">
-          <span className="font-mono tabular-nums text-ink font-medium">
-            {dimensionsLabel}
+          <span className="font-mono tabular-nums text-ink font-medium truncate">
+            {persistentPageLabel}
           </span>
           <span aria-hidden="true">·</span>
-          <span className="hidden sm:inline">
+          <span className="hidden sm:inline shrink-0">
             {layoutModel.effectiveMarginMm === 0
               ? 'Full bleed'
               : `${formatMm(layoutModel.effectiveMarginMm)} mm margin`}
@@ -232,7 +263,7 @@ export function PreviewCanvas({
               <span aria-hidden="true" className="hidden sm:inline">
                 ·
               </span>
-              <span className="hidden md:inline font-mono tabular-nums">
+              <span className="hidden md:inline font-mono tabular-nums shrink-0">
                 {config.sectionContent.mode === 'repeat'
                   ? `Tile ${formatMm(layoutModel.sections[0].tileWidthMm)} × ${formatMm(layoutModel.sections[0].tileHeightMm)} mm`
                   : `Single (${config.sectionContent.singleFit})`}
@@ -247,18 +278,18 @@ export function PreviewCanvas({
           </span>
           <button
             type="button"
-            onClick={() => setZoomMultiplier((z) => clampZoom(z / 1.2))}
+            onClick={() => adjustZoomBy(1 / 1.2)}
             aria-label="Zoom out"
             className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink transition-colors"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
           <span className="w-12 text-center font-mono tabular-nums text-ink font-medium">
-            {Math.round(zoomMultiplier * 100)}%
+            {zoomPct}%
           </span>
           <button
             type="button"
-            onClick={() => setZoomMultiplier((z) => clampZoom(z * 1.2))}
+            onClick={() => adjustZoomBy(1.2)}
             aria-label="Zoom in"
             className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink transition-colors"
           >
@@ -266,8 +297,25 @@ export function PreviewCanvas({
           </button>
           <button
             type="button"
+            onClick={handleTrueSize}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium transition-colors ml-1 whitespace-nowrap ${
+              isTrueSize
+                ? 'bg-lavender-soft border-lavender text-lavender-deep'
+                : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
+            }`}
+            title="100% physical scale (1 mm = 96 / 25.4 CSS px)"
+          >
+            <Ruler className="w-3 h-3" />
+            True size
+          </button>
+          <button
+            type="button"
             onClick={handleFitToScreen}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep font-medium transition-colors ml-1 whitespace-nowrap"
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium transition-colors whitespace-nowrap ${
+              zoomMode === 'fit'
+                ? 'bg-lavender-soft border-lavender text-lavender-deep'
+                : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
+            }`}
           >
             <Maximize2 className="w-3 h-3" />
             Fit
