@@ -1,6 +1,7 @@
 import { AlertCircle, AlertTriangle, Grid2x2, Palette, Sparkles, X } from 'lucide-react';
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MobileExportBar } from './components/MobileExportBar';
 import { SeamlessCheckModal } from './components/SeamlessCheckModal';
 import { SelfTestDrawer } from './components/SelfTestDrawer';
 import { Sidebar } from './components/Sidebar';
@@ -351,6 +352,11 @@ function PatternPressWorkspace() {
           onDismissSizeNotice={dismissSizeNotice}
           onChangeCropMarks={setCropMarks}
           onChangePrintLayoutMode={setPrintLayoutMode}
+          exportingFormat={exportingFormat}
+          onChangePngDpi={setPngDpi}
+          onExportSVG={() => requestExport('svg')}
+          onExportPDF={() => requestExport('pdf')}
+          onExportPNG={() => requestExport('png')}
         />
 
         <PreviewCanvas
@@ -361,6 +367,15 @@ function PatternPressWorkspace() {
           showCuttingGuides={showCuttingGuides}
         />
       </main>
+
+      <MobileExportBar
+        exportingFormat={exportingFormat}
+        pngDpi={pngDpi}
+        onChangePngDpi={setPngDpi}
+        onExportSVG={() => requestExport('svg')}
+        onExportPDF={() => requestExport('pdf')}
+        onExportPNG={() => requestExport('png')}
+      />
 
       <SelfTestDrawer
         open={selfTestOpen}
@@ -498,7 +513,7 @@ function AppShell() {
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-cream text-ink">
       <nav
         aria-label="PatternPress Modules"
-        className="h-11 shrink-0 bg-linen/80 border-b border-border-soft px-3 lg:px-5 flex items-center justify-between gap-3"
+        className="h-10 sm:h-11 shrink-0 bg-linen/80 border-b border-border-soft px-2.5 sm:px-3 lg:px-5 flex items-center justify-between gap-2 sm:gap-3"
       >
         <div
           role="tablist"

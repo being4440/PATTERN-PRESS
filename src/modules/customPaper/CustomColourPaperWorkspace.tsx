@@ -1,7 +1,15 @@
-import { FlaskConical, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  FlaskConical,
+  RotateCcw,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { CheckRepeatModal } from './components/CheckRepeatModal';
 import { CustomPaperControls } from './components/CustomPaperControls';
+import { CustomPaperMobileExportBar } from './components/CustomPaperMobileExportBar';
 import { CustomPaperPreview } from './components/CustomPaperPreview';
 import { CustomPaperSelfTestDrawer } from './components/CustomPaperSelfTestDrawer';
 import {
@@ -130,46 +138,79 @@ export function CustomColourPaperWorkspace() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-cream text-ink">
-      {/* Sub-bar for tablet controls trigger, Reset, and Self-Test */}
-      <div className="h-12 shrink-0 bg-paper border-b border-border-soft px-3 lg:px-5 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Sub-bar for tablet/mobile controls trigger, Reset, and Self-Test */}
+      <div className="h-11 sm:h-12 shrink-0 bg-paper border-b border-border-soft px-2.5 sm:px-3 lg:px-5 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-cream/70 hover:bg-lavender-soft text-ink hover:text-lavender-deep transition-colors"
+            className="lg:hidden min-h-[36px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-cream/70 hover:bg-lavender-soft text-ink hover:text-lavender-deep transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-lavender-deep" />
             Controls
           </button>
-          <span className="font-display text-sm font-semibold text-ink truncate">
+          <span className="font-display text-xs sm:text-sm font-semibold text-ink truncate">
             Custom Colour Paper
           </span>
-          <span className="hidden sm:inline-block text-xs text-ink-muted">
+          <span className="hidden md:inline-block text-xs text-ink-muted truncate">
             Vector printable paper studio
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={resetAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper text-ink hover:bg-cream transition-colors whitespace-nowrap"
+            aria-label="Reset custom colour paper settings"
+            className="min-h-[36px] lg:min-h-0 inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper text-ink hover:bg-cream transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-lavender"
             title="Reset custom colour paper settings"
           >
             <RotateCcw className="w-3.5 h-3.5 text-rose-deep" />
-            Reset
+            <span className="hidden min-[370px]:inline">Reset</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSelfTestOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-lavender-soft text-lavender-deep hover:bg-lavender hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
+            aria-label="Run Self-Test"
+            className="min-h-[36px] lg:min-h-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium bg-lavender-soft text-lavender-deep hover:bg-lavender hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
           >
             <FlaskConical className="w-3.5 h-3.5" />
-            Self-Test
+            <span className="hidden sm:inline">Self-Test</span>
+            <span className="sm:hidden">Test</span>
           </button>
         </div>
       </div>
+
+      {(exportFeedback.error || exportFeedback.warnings.length > 0) && (
+        <div
+          role={exportFeedback.error ? 'alert' : 'status'}
+          className={`px-3 sm:px-4 py-2 border-b text-xs flex items-center justify-between gap-3 shrink-0 ${
+            exportFeedback.error
+              ? 'bg-rose-soft border-rose-300 text-rose-deep'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {exportFeedback.error ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+            )}
+            <span className="truncate">
+              {exportFeedback.error ?? exportFeedback.warnings.join(' · ')}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportFeedback({ error: null, warnings: [] })}
+            aria-label="Dismiss export message"
+            className="p-1 rounded hover:bg-black/5 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Two-panel workspace: left controls, right preview */}
       <div className="flex-1 min-h-0 flex flex-row">
@@ -208,6 +249,13 @@ export function CustomColourPaperWorkspace() {
         />
         <CustomPaperPreview config={config} />
       </div>
+
+      <CustomPaperMobileExportBar
+        exportingFormat={exportingFormat}
+        pngDpi={pngDpi}
+        onChangePngDpi={setPngDpi}
+        onExport={handleRequestExport}
+      />
 
       <CheckRepeatModal
         open={checkRepeatOpen}

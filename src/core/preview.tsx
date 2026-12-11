@@ -247,12 +247,14 @@ export function PreviewCanvas({
       </div>
 
       {/* Bottom Canvas Zoom & Fit Controls */}
-      <div className="shrink-0 h-11 px-4 bg-paper/90 border-t border-border-soft flex items-center justify-between gap-4 text-xs">
-        <div className="flex items-center gap-2 text-ink-muted min-w-0 truncate">
-          <span className="font-mono tabular-nums text-ink font-medium truncate">
+      <div className="shrink-0 h-10 sm:h-11 px-2.5 sm:px-4 bg-paper/90 border-t border-border-soft flex items-center justify-between gap-2 sm:gap-4 text-xs">
+        <div className="flex items-center gap-1.5 sm:gap-2 text-ink-muted min-w-0 truncate">
+          <span className="font-mono tabular-nums text-[11px] sm:text-xs text-ink font-medium truncate">
             {persistentPageLabel}
           </span>
-          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="hidden sm:inline">
+            ·
+          </span>
           <span className="hidden sm:inline shrink-0">
             {layoutModel.effectiveMarginMm === 0
               ? 'Full bleed'
@@ -260,7 +262,7 @@ export function PreviewCanvas({
           </span>
           {source && layoutModel.sections[0] && (
             <>
-              <span aria-hidden="true" className="hidden sm:inline">
+              <span aria-hidden="true" className="hidden md:inline">
                 ·
               </span>
               <span className="hidden md:inline font-mono tabular-nums shrink-0">
@@ -272,7 +274,7 @@ export function PreviewCanvas({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <span className="text-ink-muted mr-2 hidden lg:inline">
             Drag to pan · Ctrl+scroll to zoom
           </span>
@@ -284,7 +286,7 @@ export function PreviewCanvas({
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
-          <span className="w-12 text-center font-mono tabular-nums text-ink font-medium">
+          <span className="w-10 sm:w-12 text-center font-mono tabular-nums text-[11px] sm:text-xs text-ink font-medium">
             {zoomPct}%
           </span>
           <button
@@ -298,7 +300,7 @@ export function PreviewCanvas({
           <button
             type="button"
             onClick={handleTrueSize}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium transition-colors ml-1 whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs font-medium transition-colors ml-0.5 sm:ml-1 whitespace-nowrap ${
               isTrueSize
                 ? 'bg-lavender-soft border-lavender text-lavender-deep'
                 : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
@@ -306,19 +308,19 @@ export function PreviewCanvas({
             title="100% physical scale (1 mm = 96 / 25.4 CSS px)"
           >
             <Ruler className="w-3 h-3" />
-            True size
+            <span>True size</span>
           </button>
           <button
             type="button"
             onClick={handleFitToScreen}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap ${
               zoomMode === 'fit'
                 ? 'bg-lavender-soft border-lavender text-lavender-deep'
                 : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
             }`}
           >
             <Maximize2 className="w-3 h-3" />
-            Fit
+            <span>Fit</span>
           </button>
         </div>
       </div>

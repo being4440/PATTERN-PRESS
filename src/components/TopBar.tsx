@@ -46,15 +46,15 @@ export function TopBar({
   const isBusy = exportingFormat !== null;
 
   return (
-    <header className="h-14 shrink-0 bg-paper border-b border-border-soft px-3 lg:px-5 flex items-center justify-between gap-3">
+    <header className="h-12 lg:h-14 shrink-0 bg-paper border-b border-border-soft px-2.5 sm:px-3 lg:px-5 flex items-center justify-between gap-2 lg:gap-3">
       {/* Zone 1: Sidebar toggle + Brand wordmark */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
         <button
           type="button"
           onClick={onToggleSidebar}
           aria-label={sidebarCollapsed ? 'Show controls sidebar' : 'Hide controls sidebar'}
           title={sidebarCollapsed ? 'Show controls sidebar' : 'Hide controls sidebar'}
-          className="p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink-muted hover:text-ink transition-colors focus-visible:outline-2 focus-visible:outline-lavender"
+          className="min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 inline-flex items-center justify-center p-1.5 rounded-lg border border-border-soft bg-paper hover:bg-cream text-ink-muted hover:text-ink transition-colors focus-visible:outline-2 focus-visible:outline-lavender"
         >
           {sidebarCollapsed ? (
             <PanelLeftOpen className="w-4 h-4" />
@@ -62,42 +62,44 @@ export function TopBar({
             <PanelLeftClose className="w-4 h-4" />
           )}
         </button>
-        <span className="font-display text-lg font-bold tracking-tight text-ink whitespace-nowrap">
+        <span className="font-display text-base sm:text-lg font-bold tracking-tight text-ink whitespace-nowrap">
           PatternPress
         </span>
       </div>
 
-      {/* Zone 2: Edit & Print Export Actions */}
-      <div className="flex items-center gap-2 overflow-x-auto py-1">
+      {/* Zone 2: Edit & Desktop Print Export Actions */}
+      <div className="flex items-center gap-1.5 sm:gap-2 py-1 shrink-0 lg:shrink">
         <button
           type="button"
           onClick={onUndo}
           disabled={!canUndo}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper text-ink hover:bg-cream disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
+          aria-label="Undo"
+          className="min-h-[36px] lg:min-h-0 inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper text-ink hover:bg-cream disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
           title="Undo last configuration change"
         >
           <Undo2 className="w-3.5 h-3.5 text-lavender-deep" />
-          Undo
+          <span className="hidden min-[400px]:inline">Undo</span>
         </button>
 
         <button
           type="button"
           onClick={onReset}
           disabled={!canReset}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper text-ink hover:bg-cream disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
+          aria-label="Reset"
+          className="min-h-[36px] lg:min-h-0 inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper text-ink hover:bg-cream disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
           title="Reset all layout and colour edits"
         >
           <RotateCcw className="w-3.5 h-3.5 text-rose-deep" />
-          Reset
+          <span className="hidden min-[370px]:inline">Reset</span>
         </button>
 
-        <div className="h-5 w-px bg-border-soft mx-1 hidden sm:block" aria-hidden="true" />
+        <div className="h-5 w-px bg-border-soft mx-1 hidden lg:block" aria-hidden="true" />
 
         <button
           type="button"
           onClick={onExportSVG}
           disabled={isBusy}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
+          className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
         >
           {exportingFormat === 'svg' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -111,7 +113,7 @@ export function TopBar({
           type="button"
           onClick={onExportPDF}
           disabled={isBusy}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose text-white hover:bg-rose-deep disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
+          className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose text-white hover:bg-rose-deep disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
         >
           {exportingFormat === 'pdf' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -121,7 +123,7 @@ export function TopBar({
           Download PDF
         </button>
 
-        <div className="inline-flex items-center rounded-lg border border-border-soft bg-paper overflow-hidden shrink-0">
+        <div className="hidden lg:inline-flex items-center rounded-lg border border-border-soft bg-paper overflow-hidden shrink-0">
           <button
             type="button"
             onClick={onExportPNG}
@@ -154,10 +156,12 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenSelfTest}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-lavender-soft text-lavender-deep hover:bg-lavender hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
+          aria-label="Run Self-Test"
+          className="min-h-[36px] lg:min-h-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-medium bg-lavender-soft text-lavender-deep hover:bg-lavender hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-lavender"
         >
           <FlaskConical className="w-3.5 h-3.5" />
-          Self-Test
+          <span className="hidden sm:inline">Self-Test</span>
+          <span className="sm:hidden">Test</span>
         </button>
       </div>
     </header>

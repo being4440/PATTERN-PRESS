@@ -4,7 +4,11 @@ import {
   CheckCircle2,
   ChevronRight,
   Crop,
+  FileCode2,
+  FileText,
   Grid,
+  Image as ImageIcon,
+  Loader2,
   Minus,
   Plus,
   RefreshCw,
@@ -36,6 +40,7 @@ import {
   computeUniformTileDimensionsFromHeight,
 } from '../core/tileExtractor';
 import {
+  ExportFormat,
   LayoutModel,
   PatternConfig,
   RepeatMode,
@@ -98,6 +103,11 @@ interface SidebarProps {
   onDismissSizeNotice: () => void;
   onChangeCropMarks: (enabled: boolean) => void;
   onChangePrintLayoutMode: (mode: PrintLayoutMode) => void;
+  exportingFormat: ExportFormat | null;
+  onChangePngDpi: (dpi: PngDpi) => void;
+  onExportSVG: () => void;
+  onExportPDF: () => void;
+  onExportPNG: () => void;
 }
 
 const BASE_TILE_PRESETS: Array<{
@@ -231,6 +241,11 @@ export function Sidebar({
   onDismissSizeNotice,
   onChangeCropMarks,
   onChangePrintLayoutMode,
+  exportingFormat,
+  onChangePngDpi,
+  onExportSVG,
+  onExportPDF,
+  onExportPNG,
 }: SidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const customCopiesInputRef = useRef<HTMLInputElement | null>(null);
@@ -404,7 +419,7 @@ export function Sidebar({
     manualProduct !== config.copies.count;
 
   return (
-    <aside className="w-full md:w-80 lg:w-[356px] shrink-0 bg-paper border-b md:border-b-0 md:border-r border-border-soft flex flex-col min-h-0 max-h-[48vh] md:max-h-none">
+    <aside className="w-full md:w-80 lg:w-[356px] shrink-0 bg-paper border-b md:border-b-0 md:border-r border-border-soft flex flex-col min-h-0 max-h-[40vh] md:max-h-none">
       <div className="flex-1 overflow-y-auto pp-scroll">
         {/* Global placement / size / low-DPI warnings if active */}
         {(sizeNotice || layoutModel.placementLimitWarning || lowDpiWarning) && (
@@ -1939,6 +1954,65 @@ export function Sidebar({
                 {pngPlan.notice}
               </p>
             )}
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={onExportPDF}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-rose text-white hover:bg-rose-deep disabled:opacity-50 transition-colors"
+            >
+              {exportingFormat === 'pdf' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileText className="w-3.5 h-3.5" />
+              )}
+              {exportingFormat === 'pdf'
+                ? 'Rendering Print-Ready PDF…'
+                : 'Download Print-Ready PDF'}
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={onExportSVG}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep disabled:opacity-50 transition-colors"
+            >
+              {exportingFormat === 'svg' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileCode2 className="w-3.5 h-3.5 text-lavender-deep" />
+              )}
+              {exportingFormat === 'svg' ? 'Exporting SVG…' : 'Download SVG'}
+            </button>
+
+            <div className="flex items-center rounded-xl border border-border-soft bg-paper overflow-hidden">
+              <button
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={onExportPNG}
+                className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium hover:bg-lavender-soft text-ink hover:text-lavender-deep disabled:opacity-50 transition-colors"
+              >
+                {exportingFormat === 'png' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-3.5 h-3.5 text-lavender-deep" />
+                )}
+                {exportingFormat === 'png' ? 'Rendering PNG…' : 'Download PNG'}
+              </button>
+              <select
+                aria-label="PNG export DPI"
+                value={pngDpi}
+                disabled={exportingFormat !== null}
+                onChange={(e) => onChangePngDpi(Number(e.target.value) as PngDpi)}
+                className="h-full px-2 py-2 text-[11px] font-mono tabular-nums bg-cream/70 border-l border-border-soft text-ink focus:outline-none focus:bg-lavender-soft"
+              >
+                <option value={150}>150 DPI</option>
+                <option value={300}>300 DPI</option>
+                <option value={600}>600 DPI</option>
+              </select>
+            </div>
           </div>
 
           <div className="rounded-xl border border-border-soft bg-cream/50 px-2.5 py-2 text-[11px] text-ink-muted space-y-1 leading-snug">

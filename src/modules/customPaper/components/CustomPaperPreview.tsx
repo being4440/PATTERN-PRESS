@@ -179,7 +179,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
   return (
     <div className="flex-1 min-w-0 h-full flex flex-col bg-linen/50 overflow-hidden relative">
       {/* Zoom Toolbar */}
-      <div className="h-10 shrink-0 px-4 border-b border-border-soft bg-paper/70 flex items-center justify-between gap-2">
+      <div className="h-10 shrink-0 px-2.5 sm:px-4 border-b border-border-soft bg-paper/70 flex items-center justify-between gap-2">
         <span className="text-[11px] font-mono tabular-nums text-ink-muted truncate">
           {pageLabel}
         </span>
@@ -194,7 +194,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="min-w-[3.2rem] text-center text-[11px] font-mono tabular-nums text-ink">
+          <span className="min-w-[2.6rem] sm:min-w-[3.2rem] text-center text-[11px] font-mono tabular-nums text-ink">
             {zoomPct}%
           </span>
           <button
@@ -209,7 +209,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
           <button
             type="button"
             onClick={handleTrueSize}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ml-1 whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ml-0.5 sm:ml-1 whitespace-nowrap ${
               isTrueSize
                 ? 'bg-lavender-soft border-lavender text-lavender-deep'
                 : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
@@ -217,12 +217,12 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
             title="100% physical scale (1 mm = 96 / 25.4 CSS px)"
           >
             <Ruler className="w-3 h-3" />
-            True size
+            <span>True size</span>
           </button>
           <button
             type="button"
             onClick={handleFit}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
               zoomMode === 'fit'
                 ? 'bg-lavender-soft border-lavender text-lavender-deep'
                 : 'border-border-soft bg-paper hover:bg-lavender-soft text-ink hover:text-lavender-deep'
@@ -230,7 +230,7 @@ export function CustomPaperPreview({ config }: CustomPaperPreviewProps) {
             title={`Fit ${page.label} sheet and reset pan`}
           >
             <Maximize2 className="w-3 h-3" />
-            Fit
+            <span>Fit</span>
           </button>
         </div>
       </div>
